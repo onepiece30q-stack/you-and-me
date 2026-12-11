@@ -166,7 +166,7 @@ fun WatchRoomScreen(
                 Row {
                     IconButton(
                         onClick = {
-                            val inviteText = "Join my private watch room on you&me ❤️\nRoom Code: ${room.roomId}\nLink: youandme://join/${room.roomId}"
+                            val inviteText = "Join my private watch room on you&me ❤️\nRoom Code: ${room.roomId}\nLink: https://youandme.app/join/${room.roomId}"
                             clipboard.setText(AnnotatedString(inviteText))
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"

@@ -153,7 +153,15 @@ class WebRtcWatchClient(
             setEnabled(true)
         }
         _activeVideoTrack.value = videoTrack
-        peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
+        val videoSender = peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
+        videoSender?.parameters?.let { params ->
+            params.encodings.forEach { enc ->
+                enc.minBitrateBps = 1_500_000
+                enc.maxBitrateBps = 4_500_000
+                enc.maxFramerate = 30
+            }
+            videoSender.parameters = params
+        }
 
         val audioConstraints = MediaConstraints()
         localAudioSource = factory.createAudioSource(audioConstraints)
