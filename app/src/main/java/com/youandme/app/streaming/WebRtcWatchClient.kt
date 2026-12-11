@@ -1,0 +1,291 @@
+package com.youandme.app.streaming
+
+import android.content.Context
+import android.net.Uri
+import com.youandme.app.BuildConfig
+import com.youandme.app.model.ConnectionState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import org.webrtc.*
+
+class WebRtcWatchClient(
+    private val context: Context,
+    private val roomId: String,
+    private val isHost: Boolean,
+    private val onLocalPlaybackProgress: (positionMs: Long, durationMs: Long, isPlaying: Boolean) -> Unit,
+    private val onStreamError: (String) -> Unit
+) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+    private val signaling = WebRtcSignalingClient(roomId)
+
+    val eglBase: EglBase = EglBase.create()
+    private var peerConnectionFactory: PeerConnectionFactory? = null
+    private var peerConnection: PeerConnection? = null
+    private var surfaceTextureHelper: SurfaceTextureHelper? = null
+    private var localVideoSource: VideoSource? = null
+    private var localAudioSource: AudioSource? = null
+    private var localStreamer: LocalVideoFrameStreamer? = null
+
+    private val _connectionState = MutableStateFlow(ConnectionState.IDLE)
+    val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
+
+    private val _activeVideoTrack = MutableStateFlow<VideoTrack?>(null)
+    val activeVideoTrack: StateFlow<VideoTrack?> = _activeVideoTrack.asStateFlow()
+
+    private val pendingRemoteCandidates = mutableListOf<IceCandidate>()
+    private var hasRemoteDescription = false
+
+    init {
+        initFactory()
+    }
+
+    private fun initFactory() {
+        PeerConnectionFactory.initialize(
+            PeerConnectionFactory.InitializationOptions.builder(context.applicationContext)
+                .setEnableInternalTracer(false)
+                .createInitializationOptions()
+        )
+
+        val encoderFactory = DefaultVideoEncoderFactory(
+            eglBase.eglBaseContext,
+            true,
+            true
+        )
+        val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
+
+        peerConnectionFactory = PeerConnectionFactory.builder()
+            .setVideoEncoderFactory(encoderFactory)
+            .setVideoDecoderFactory(decoderFactory)
+            .createPeerConnectionFactory()
+    }
+
+    private fun buildIceServers(): List<PeerConnection.IceServer> {
+        val servers = mutableListOf(
+            PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
+            PeerConnection.IceServer.builder("stun:stun1.l.google.com:19302").createIceServer()
+        )
+        if (BuildConfig.TURN_URL.isNotBlank()) {
+            servers.add(
+                PeerConnection.IceServer.builder(BuildConfig.TURN_URL)
+                    .setUsername(BuildConfig.TURN_USERNAME)
+                    .setPassword(BuildConfig.TURN_CREDENTIAL)
+                    .createIceServer()
+            )
+        }
+        return servers
+    }
+
+    fun startSession() {
+        val factory = peerConnectionFactory ?: return
+        _connectionState.value = ConnectionState.CONNECTING
+
+        val rtcConfig = PeerConnection.RTCConfiguration(buildIceServers()).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+        }
+
+        peerConnection = factory.createPeerConnection(rtcConfig, object : PeerConnection.Observer {
+            override fun onIceCandidate(candidate: IceCandidate) {
+                scope.launch {
+                    signaling.sendIceCandidate(isHost, candidate)
+                }
+            }
+
+            override fun onIceConnectionChange(newState: PeerConnection.IceConnectionState) {
+                when (newState) {
+                    PeerConnection.IceConnectionState.CONNECTED,
+                    PeerConnection.IceConnectionState.COMPLETED -> {
+                        _connectionState.value = ConnectionState.CONNECTED
+                    }
+                    PeerConnection.IceConnectionState.DISCONNECTED -> {
+                        _connectionState.value = ConnectionState.RECONNECTING
+                    }
+                    PeerConnection.IceConnectionState.FAILED -> {
+                        _connectionState.value = ConnectionState.ERROR
+                        if (isHost) {
+                            restartIce()
+                        }
+                    }
+                    PeerConnection.IceConnectionState.CLOSED -> {
+                        _connectionState.value = ConnectionState.DISCONNECTED
+                    }
+                    else -> {}
+                }
+            }
+
+            override fun onTrack(transceiver: RtpTransceiver) {
+                val track = transceiver.receiver.track()
+                if (!isHost && track is VideoTrack) {
+                    track.setEnabled(true)
+                    _activeVideoTrack.value = track
+                }
+            }
+
+            override fun onSignalingChange(p0: PeerConnection.SignalingState?) {}
+            override fun onIceConnectionReceivingChange(p0: Boolean) {}
+            override fun onIceGatheringChange(p0: PeerConnection.IceGatheringState?) {}
+            override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
+            override fun onAddStream(p0: MediaStream?) {}
+            override fun onRemoveStream(p0: MediaStream?) {}
+            override fun onDataChannel(p0: DataChannel?) {}
+            override fun onRenegotiationNeeded() {
+                if (isHost) createAndSendOffer()
+            }
+        })
+
+        if (isHost) {
+            setupHostMediaTracks(factory)
+            observeGuestAnswerAndCandidates()
+        } else {
+            observeHostOfferAndCandidates()
+        }
+    }
+
+    private fun setupHostMediaTracks(factory: PeerConnectionFactory) {
+        surfaceTextureHelper = SurfaceTextureHelper.create("YouAndMeCapture", eglBase.eglBaseContext)
+        localVideoSource = factory.createVideoSource(false)
+        val videoTrack = factory.createVideoTrack("youandme_video", localVideoSource).apply {
+            setEnabled(true)
+        }
+        _activeVideoTrack.value = videoTrack
+        peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
+
+        val audioConstraints = MediaConstraints()
+        localAudioSource = factory.createAudioSource(audioConstraints)
+        val audioTrack = factory.createAudioTrack("youandme_audio", localAudioSource).apply {
+            setEnabled(true)
+        }
+        peerConnection?.addTrack(audioTrack, listOf("youandme_stream"))
+
+        localStreamer = LocalVideoFrameStreamer(
+            context = context,
+            surfaceTextureHelper = surfaceTextureHelper!!,
+            capturerObserver = localVideoSource!!.capturerObserver,
+            onPositionUpdated = onLocalPlaybackProgress,
+            onError = onStreamError
+        )
+    }
+
+    fun startLocalFileStream(uri: Uri): LocalVideoMetadata? {
+        val streamer = localStreamer ?: return null
+        val meta = streamer.inspectVideo(uri)
+        streamer.startStreaming(uri, startPlaying = true)
+        createAndSendOffer()
+        return meta
+    }
+
+    fun playLocalStream() = localStreamer?.play()
+    fun pauseLocalStream() = localStreamer?.pause()
+    fun seekLocalStream(positionMs: Long) = localStreamer?.seekTo(positionMs)
+
+    fun createAndSendOffer() {
+        val pc = peerConnection ?: return
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "false"))
+        }
+        pc.createOffer(object : SimpleSdpObserver() {
+            override fun onCreateSuccess(sdp: SessionDescription) {
+                pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                scope.launch {
+                    signaling.sendOffer(sdp)
+                }
+            }
+        }, constraints)
+    }
+
+    private fun restartIce() {
+        val pc = peerConnection ?: return
+        val constraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+        }
+        pc.createOffer(object : SimpleSdpObserver() {
+            override fun onCreateSuccess(sdp: SessionDescription) {
+                pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                scope.launch { signaling.sendOffer(sdp) }
+            }
+        }, constraints)
+    }
+
+    private fun observeGuestAnswerAndCandidates() {
+        scope.launch {
+            signaling.observeAnswer().collect { answer ->
+                val pc = peerConnection ?: return@collect
+                pc.setRemoteDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                        hasRemoteDescription = true
+                        flushPendingCandidates()
+                    }
+                }, answer)
+            }
+        }
+        scope.launch {
+            signaling.observeRemoteIceCandidates(listeningAsHost = true).collect { candidate ->
+                addOrQueueCandidate(candidate)
+            }
+        }
+    }
+
+    private fun observeHostOfferAndCandidates() {
+        scope.launch {
+            signaling.observeOffer().collect { offer ->
+                val pc = peerConnection ?: return@collect
+                pc.setRemoteDescription(object : SimpleSdpObserver() {
+                    override fun onSetSuccess() {
+                        hasRemoteDescription = true
+                        flushPendingCandidates()
+                        pc.createAnswer(object : SimpleSdpObserver() {
+                            override fun onCreateSuccess(answer: SessionDescription) {
+                                pc.setLocalDescription(SimpleSdpObserver(), answer)
+                                scope.launch { signaling.sendAnswer(answer) }
+                            }
+                        }, MediaConstraints())
+                    }
+                }, offer)
+            }
+        }
+        scope.launch {
+            signaling.observeRemoteIceCandidates(listeningAsHost = false).collect { candidate ->
+                addOrQueueCandidate(candidate)
+            }
+        }
+    }
+
+    private fun addOrQueueCandidate(candidate: IceCandidate) {
+        if (hasRemoteDescription) {
+            peerConnection?.addIceCandidate(candidate)
+        } else {
+            pendingRemoteCandidates.add(candidate)
+        }
+    }
+
+    private fun flushPendingCandidates() {
+        pendingRemoteCandidates.forEach { peerConnection?.addIceCandidate(it) }
+        pendingRemoteCandidates.clear()
+    }
+
+    fun release() {
+        localStreamer?.stop()
+        runCatching {
+            peerConnection?.close()
+            peerConnection?.dispose()
+            localVideoSource?.dispose()
+            localAudioSource?.dispose()
+            surfaceTextureHelper?.dispose()
+            peerConnectionFactory?.dispose()
+            eglBase.release()
+        }
+    }
+
+    private open class SimpleSdpObserver : SdpObserver {
+        override fun onCreateSuccess(sdp: SessionDescription) {}
+        override fun onSetSuccess() {}
+        override fun onCreateFailure(error: String?) {}
+        override fun onSetFailure(error: String?) {}
+    }
+}
