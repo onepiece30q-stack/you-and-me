@@ -1,15 +1,25 @@
 package com.youandme.app.ui.screens
 
 import android.app.Activity
+import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.media.AudioManager
 import android.net.Uri
+import android.os.Build
+import android.os.VibrationEffect
+import android.os.Vibrator
+import android.util.Rational
 import android.view.ViewGroup
+import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -23,6 +33,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
@@ -34,11 +45,14 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
+import com.google.firebase.FirebaseApp
+import com.youandme.app.model.ChatMessage
 import com.youandme.app.model.ConnectionState
 import com.youandme.app.model.VideoSourceType
 import com.youandme.app.ui.WatchRoomUiState
 import com.youandme.app.ui.components.ChatPanel
 import com.youandme.app.ui.components.FloatingChatOverlay
+import com.youandme.app.ui.components.FloatingVibeOverlay
 import com.youandme.app.ui.theme.*
 import org.webrtc.EglBase
 import org.webrtc.RendererCommon
@@ -54,11 +68,17 @@ fun WatchRoomScreen(
     activeVideoTrack: VideoTrack?,
     connectionState: ConnectionState,
     eglBaseContext: EglBase.Context?,
+    isInPipMode: Boolean,
     onSelectLocalVideo: (Uri) -> Unit,
     onSelectOnlineUrl: (String) -> Unit,
     onTogglePlayPause: () -> Unit,
     onSeekTo: (Long) -> Unit,
     onStopPlayback: () -> Unit,
+    onTransferLeadership: (toPartner: Boolean) -> Unit,
+    onSendHeartbeat: () -> Unit,
+    onSendFloatingEmoji: (String) -> Unit,
+    onSetReplyingTo: (ChatMessage?) -> Unit,
+    onReactToMessage: (String, String) -> Unit,
     onSendMessage: (String) -> Unit,
     onLeaveRoom: () -> Unit
 ) {
@@ -67,26 +87,47 @@ fun WatchRoomScreen(
     val clipboard = LocalClipboardManager.current
 
     var isFullScreen by remember { mutableStateOf(false) }
+    var isScreenLocked by remember { mutableStateOf(false) }
     var showFullScreenChatDrawer by remember { mutableStateOf(false) }
     var showControlsOverlay by remember { mutableStateOf(true) }
     var showOnlineUrlDialog by remember { mutableStateOf(false) }
     var onlineUrlInput by remember { mutableStateOf("") }
+    var gestureHudText by remember { mutableStateOf<String?>(null) }
 
-    val videoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri: Uri? ->
-        if (uri != null) {
+    val projectId = remember {
+        runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull() ?: "youandme"
+    }
+
+    // Haptic vibration when partner taps Heartbeat 💓
+    LaunchedEffect(uiState.heartbeatPulseTrigger) {
+        if (uiState.heartbeatPulseTrigger > 0L) {
             runCatching {
-                context.contentResolver.takePersistableUriPermission(
-                    uri,
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                )
+                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 90, 80, 140), -1))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(200)
+                }
             }
-            onSelectLocalVideo(uri)
         }
     }
 
-    // Handle orientation changes when toggling full-screen mode
+    // Subtle soft vibration tick when a normal chat message arrives from partner
+    LaunchedEffect(uiState.subtleMessageVibrateTrigger) {
+        if (uiState.subtleMessageVibrateTrigger > 0L) {
+            runCatching {
+                val vibrator = context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    vibrator?.vibrate(VibrationEffect.createOneShot(45L, 90))
+                } else {
+                    @Suppress("DEPRECATION")
+                    vibrator?.vibrate(45L)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(isFullScreen) {
         activity?.requestedOrientation = if (isFullScreen) {
             ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -102,7 +143,9 @@ fun WatchRoomScreen(
     }
 
     BackHandler {
-        if (isFullScreen) {
+        if (isScreenLocked) {
+            // Ignore back button while screen is locked
+        } else if (isFullScreen) {
             isFullScreen = false
             showFullScreenChatDrawer = false
         } else {
@@ -112,6 +155,7 @@ fun WatchRoomScreen(
 
     val room = uiState.room
     val playback = uiState.playbackState
+    val partnerIsLeader = room != null && room.guestUid != null && room.leaderUid == room.guestUid
 
     if (uiState.roomEnded) {
         AlertDialog(
@@ -135,13 +179,13 @@ fun WatchRoomScreen(
             .fillMaxSize()
             .background(NavyBackground)
     ) {
-        // Top Room Bar (Hidden in Full-Screen)
-        if (!isFullScreen && room != null) {
+        // Top Room Bar (Hidden in Full-Screen & PiP)
+        if (!isFullScreen && !isInPipMode && room != null) {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.SpaceBetween
             ) {
@@ -163,11 +207,44 @@ fun WatchRoomScreen(
                     )
                 }
 
-                Row {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Leadership Transfer Crown Button (Host can pass/reclaim control)
+                    if (uiState.isHost && room.guestUid != null) {
+                        IconButton(
+                            onClick = { onTransferLeadership(!partnerIsLeader) }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.WorkspacePremium,
+                                contentDescription = "Transfer Leadership",
+                                tint = if (partnerIsLeader) StatusAmber else TextSecondary
+                            )
+                        }
+                    }
+
+                    // Picture-in-Picture Mini-Player Button
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        IconButton(
+                            onClick = {
+                                val params = PictureInPictureParams.Builder()
+                                    .setAspectRatio(Rational(16, 9))
+                                    .build()
+                                activity?.enterPictureInPictureMode(params)
+                            }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.PictureInPictureAlt,
+                                contentDescription = "Mini Player (PiP)",
+                                tint = SecondaryPink
+                            )
+                        }
+                    }
+
+                    // Share Clickable Invite Link
                     IconButton(
                         onClick = {
-                            val inviteText = "Join my private watch room on you&me ❤️\nRoom Code: ${room.roomId}\nLink: https://youandme.app/join/${room.roomId}"
-                            clipboard.setText(AnnotatedString(inviteText))
+                            val inviteLink = "https://$projectId.web.app/join/${room.roomId}"
+                            val inviteText = "Watch with me on you&me ❤️\nTap link to join: $inviteLink\nRoom Code: ${room.roomId}"
+                            clipboard.setText(AnnotatedString(inviteLink))
                             val shareIntent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_TEXT, inviteText)
@@ -183,18 +260,79 @@ fun WatchRoomScreen(
                     }
                 }
             }
+
+            // Leadership / Auto-Pause Status Banner
+            if (partnerIsLeader) {
+                Surface(
+                    color = StatusAmber.copy(alpha = 0.16f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "👑 ${room.guestName ?: "Partner"} is the Room Leader and controls playback",
+                        color = StatusAmber,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp)
+                    )
+                }
+            }
         }
 
-        // Video Player Container
+        // Video Player Container with Gesture Support
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .then(
-                    if (isFullScreen) Modifier.fillMaxSize()
+                    if (isFullScreen || isInPipMode) Modifier.fillMaxSize()
                     else Modifier.aspectRatio(16f / 9f)
                 )
                 .background(Color.Black)
-                .clickable { showControlsOverlay = !showControlsOverlay }
+                .pointerInput(isScreenLocked, uiState.canControlPlayback, playback.positionMs) {
+                    detectTapGestures(
+                        onTap = {
+                            showControlsOverlay = !showControlsOverlay
+                        },
+                        onDoubleTap = { offset ->
+                            if (!isScreenLocked && uiState.canControlPlayback) {
+                                val isLeft = offset.x < size.width / 2f
+                                val delta = if (isLeft) -10_000L else 10_000L
+                                onSeekTo((playback.positionMs + delta).coerceAtLeast(0L))
+                                gestureHudText = if (isLeft) "⏪ -10s" else "⏩ +10s"
+                            }
+                        }
+                    )
+                }
+                .pointerInput(isScreenLocked) {
+                    detectVerticalDragGestures(
+                        onDragEnd = { gestureHudText = null },
+                        onVerticalDrag = { change, dragAmount ->
+                            if (isScreenLocked) return@detectVerticalDragGestures
+                            change.consume()
+                            val isLeftSide = change.position.x < size.width / 2f
+                            val deltaFraction = -dragAmount / size.height.coerceAtLeast(1)
+                            if (isLeftSide && activity != null) {
+                                // Brightness gesture
+                                val lp = activity.window.attributes
+                                val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                val updated = (current + deltaFraction).coerceIn(0.05f, 1.0f)
+                                lp.screenBrightness = updated
+                                activity.window.attributes = lp
+                                gestureHudText = "☀️ Brightness ${(updated * 100).toInt()}%"
+                            } else {
+                                // Volume gesture
+                                val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+                                val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                                val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                if (abs(dragAmount) > 12f) {
+                                    val dir = if (dragAmount < 0) AudioManager.ADJUST_RAISE else AudioManager.ADJUST_LOWER
+                                    audioManager.adjustStreamVolume(AudioManager.STREAM_MUSIC, dir, 0)
+                                    val pct = ((curVol.toFloat() / maxVol.coerceAtLeast(1)) * 100).toInt()
+                                    gestureHudText = "🔊 Volume $pct%"
+                                }
+                            }
+                        }
+                    )
+                }
         ) {
             if (room?.sourceType == VideoSourceType.ONLINE_URL.name && room.onlineUrl.isNotBlank()) {
                 SyncedOnlineExoPlayer(
@@ -209,7 +347,6 @@ fun WatchRoomScreen(
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
-                // Empty Player Prompt
                 Column(
                     modifier = Modifier.align(Alignment.Center),
                     horizontalAlignment = Alignment.CenterHorizontally
@@ -233,25 +370,69 @@ fun WatchRoomScreen(
                 }
             }
 
+            // Floating Emoji Burst & Heartbeat Vibe Overlay
+            if (!isInPipMode) {
+                FloatingVibeOverlay(
+                    emojiBursts = uiState.activeEmojiBursts,
+                    heartbeatPulseTrigger = uiState.heartbeatPulseTrigger,
+                    laughPulseTrigger = uiState.laughPulseTrigger
+                )
+            }
+
             // Full-Screen Right-to-Left Floating Chat Overlay
-            if (isFullScreen) {
+            if (isFullScreen && !isInPipMode) {
                 FloatingChatOverlay(
                     floatingMessages = uiState.floatingQueue,
                     modifier = Modifier.align(Alignment.BottomEnd)
                 )
             }
 
-            // Video Player Controls Overlay
-            if (showControlsOverlay) {
+            // Gesture Brightness / Volume / Seek HUD Pill
+            if (gestureHudText != null) {
+                Surface(
+                    color = NavyBackground.copy(alpha = 0.8f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.align(Alignment.Center)
+                ) {
+                    Text(
+                        text = gestureHudText!!,
+                        color = TextPrimary,
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 15.sp,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    )
+                }
+            }
+
+            // Screen Lock Mode (Shows only Unlock button)
+            if (isScreenLocked && !isInPipMode) {
+                if (showControlsOverlay) {
+                    IconButton(
+                        onClick = { isScreenLocked = false },
+                        modifier = Modifier
+                            .align(Alignment.TopStart)
+                            .padding(16.dp)
+                            .size(44.dp)
+                            .clip(CircleShape)
+                            .background(NavyBackground.copy(alpha = 0.8f))
+                    ) {
+                        Icon(Icons.Rounded.Lock, contentDescription = "Unlock Screen", tint = AccentPink)
+                    }
+                }
+            } else if (showControlsOverlay && !isInPipMode) {
+                // Unlocked Video Player Controls Overlay
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f))
+                        .background(Color.Black.copy(alpha = 0.42f))
                         .padding(12.dp)
                 ) {
-                    // Top Title & Role Badge
+                    // Top Row: Title + Screen Lock Icon
                     Row(
-                        modifier = Modifier.align(Alignment.TopStart),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter),
+                        horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
@@ -260,27 +441,44 @@ fun WatchRoomScreen(
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 14.sp,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
+
+                        if (isFullScreen) {
+                            IconButton(
+                                onClick = { isScreenLocked = true },
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(NavyBackground.copy(alpha = 0.65f))
+                            ) {
+                                Icon(Icons.Rounded.LockOpen, contentDescription = "Lock Screen", tint = Color.White, modifier = Modifier.size(18.dp))
+                            }
+                        }
                     }
 
-                    // Center Play / Pause / Seek Controls (Host Authoritative)
-                    if (uiState.isHost) {
+                    // Center Play / Pause / Seek Controls (Active for Host or Appointed Leader!)
+                    if (uiState.canControlPlayback) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
-                            horizontalArrangement = Arrangement.spacedBy(24.dp),
+                            horizontalArrangement = Arrangement.spacedBy(28.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             IconButton(
-                                onClick = { onSeekTo((playback.positionMs - 10_000L).coerceAtLeast(0L)) }
+                                onClick = { onSeekTo((playback.positionMs - 10_000L).coerceAtLeast(0L)) },
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
                             ) {
-                                Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(32.dp))
+                                Icon(Icons.Rounded.Replay10, contentDescription = "Rewind 10s", tint = Color.White, modifier = Modifier.size(30.dp))
                             }
 
                             IconButton(
                                 onClick = onTogglePlayPause,
                                 modifier = Modifier
-                                    .size(56.dp)
+                                    .size(60.dp)
                                     .clip(CircleShape)
                                     .background(AccentPink)
                             ) {
@@ -288,14 +486,18 @@ fun WatchRoomScreen(
                                     imageVector = if (playback.isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
                                     contentDescription = "Play/Pause",
                                     tint = NavyBackground,
-                                    modifier = Modifier.size(34.dp)
+                                    modifier = Modifier.size(36.dp)
                                 )
                             }
 
                             IconButton(
-                                onClick = { onSeekTo(playback.positionMs + 10_000L) }
+                                onClick = { onSeekTo(playback.positionMs + 10_000L) },
+                                modifier = Modifier
+                                    .size(46.dp)
+                                    .clip(CircleShape)
+                                    .background(Color.Black.copy(alpha = 0.45f))
                             ) {
-                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(32.dp))
+                                Icon(Icons.Rounded.Forward10, contentDescription = "Forward 10s", tint = Color.White, modifier = Modifier.size(30.dp))
                             }
                         }
                     }
@@ -305,9 +507,9 @@ fun WatchRoomScreen(
                         if (playback.durationMs > 0L) {
                             Slider(
                                 value = playback.positionMs.toFloat().coerceIn(0f, playback.durationMs.toFloat()),
-                                onValueChange = { if (uiState.isHost) onSeekTo(it.toLong()) },
+                                onValueChange = { if (uiState.canControlPlayback) onSeekTo(it.toLong()) },
                                 valueRange = 0f..playback.durationMs.toFloat(),
-                                enabled = uiState.isHost,
+                                enabled = uiState.canControlPlayback,
                                 colors = SliderDefaults.colors(
                                     thumbColor = AccentPink,
                                     activeTrackColor = AccentPink
@@ -328,12 +530,15 @@ fun WatchRoomScreen(
                             )
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
+                                // Heartbeat "Miss You" Vibe Tap 💓
+                                IconButton(onClick = onSendHeartbeat) {
+                                    Text("💓", fontSize = 18.sp)
+                                }
+
                                 if (isFullScreen) {
-                                    // Quick ❤️ reaction button inside full screen
-                                    IconButton(onClick = { onSendMessage("❤️") }) {
+                                    IconButton(onClick = { onSendFloatingEmoji("❤️") }) {
                                         Text("❤️", fontSize = 18.sp)
                                     }
-                                    // Open full chat drawer over full-screen video
                                     IconButton(onClick = { showFullScreenChatDrawer = !showFullScreenChatDrawer }) {
                                         Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = "Chat", tint = Color.White)
                                     }
@@ -342,7 +547,10 @@ fun WatchRoomScreen(
                                 IconButton(
                                     onClick = {
                                         isFullScreen = !isFullScreen
-                                        if (!isFullScreen) showFullScreenChatDrawer = false
+                                        if (!isFullScreen) {
+                                            showFullScreenChatDrawer = false
+                                            isScreenLocked = false
+                                        }
                                     }
                                 ) {
                                     Icon(
@@ -358,10 +566,13 @@ fun WatchRoomScreen(
             }
 
             // Collapsible Side Chat Drawer in Full-Screen Mode
-            if (isFullScreen && showFullScreenChatDrawer) {
+            if (isFullScreen && showFullScreenChatDrawer && !isInPipMode) {
                 ChatPanel(
                     messages = uiState.messages,
                     currentUid = uiState.currentUid,
+                    replyingTo = uiState.replyingToMessage,
+                    onSetReplyingTo = onSetReplyingTo,
+                    onReactToMessage = onReactToMessage,
                     onSendMessage = onSendMessage,
                     onClosePanel = { showFullScreenChatDrawer = false },
                     modifier = Modifier
@@ -373,7 +584,7 @@ fun WatchRoomScreen(
         }
 
         // Portrait Mode: Media Source Bar + Quick Reactions + Normal Chat Panel
-        if (!isFullScreen) {
+        if (!isFullScreen && !isInPipMode) {
             if (uiState.isHost) {
                 Row(
                     modifier = Modifier
@@ -411,30 +622,45 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Quick Emoji Reaction Strip
+            // Quick Floating Emoji Burst + Heartbeat Vibe Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .background(NavyBackground)
                     .padding(horizontal = 16.dp, vertical = 6.dp),
-                horizontalArrangement = Arrangement.SpaceAround
+                horizontalArrangement = Arrangement.SpaceAround,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                listOf("❤️", "😂", "😍", "🔥", "😭", "🍿").forEach { emoji ->
+                listOf("❤️", "😂", "😍", "🔥", "😭").forEach { emoji ->
                     Text(
                         text = emoji,
                         fontSize = 20.sp,
                         modifier = Modifier
                             .clip(CircleShape)
-                            .clickable { onSendMessage(emoji) }
+                            .clickable { onSendFloatingEmoji(emoji) }
                             .padding(6.dp)
                     )
                 }
+                Text(
+                    text = "💓 Vibe",
+                    fontSize = 13.sp,
+                    color = AccentPink,
+                    fontWeight = FontWeight.Bold,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(AccentPink.copy(alpha = 0.16f))
+                        .clickable { onSendHeartbeat() }
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                )
             }
 
-            // Full Real-Time Chat Panel
+            // Full Real-Time Chat Panel with Replies & Reactions
             ChatPanel(
                 messages = uiState.messages,
                 currentUid = uiState.currentUid,
+                replyingTo = uiState.replyingToMessage,
+                onSetReplyingTo = onSetReplyingTo,
+                onReactToMessage = onReactToMessage,
                 onSendMessage = onSendMessage,
                 modifier = Modifier
                     .weight(1f)
@@ -451,7 +677,7 @@ fun WatchRoomScreen(
             text = {
                 Column {
                     Text(
-                        "Enter a direct MP4, WebM, or HLS (.m3u8) video URL. Both devices will load and synchronize playback.",
+                        "Enter a direct MP4, WebM, or HLS (.m3u8) video URL.",
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -487,7 +713,7 @@ fun WatchRoomScreen(
 @Composable
 private fun ConnectionBadge(state: ConnectionState, guestOnline: Boolean) {
     val (label, color) = when {
-        state == ConnectionState.CONNECTED -> "Live P2P" to StatusGreen
+        state == ConnectionState.CONNECTED -> "Live HD" to StatusGreen
         state == ConnectionState.RECONNECTING -> "Reconnecting..." to StatusAmber
         guestOnline -> "Partner Joined" to SecondaryPink
         else -> "Waiting" to TextSecondary
@@ -557,7 +783,6 @@ private fun SyncedOnlineExoPlayer(
     }
 
     LaunchedEffect(targetPositionMs) {
-        // Reconcile playback drift if difference exceeds 600ms
         if (abs(exoPlayer.currentPosition - targetPositionMs) > 600L) {
             exoPlayer.seekTo(targetPositionMs)
         }

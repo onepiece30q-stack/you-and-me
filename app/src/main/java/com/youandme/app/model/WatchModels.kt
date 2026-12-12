@@ -1,8 +1,8 @@
 package com.youandme.app.model
 
 enum class VideoSourceType {
-    LOCAL_STREAM, // Streamed peer-to-peer from Host device via WebRTC
-    ONLINE_URL    // Direct progressive/HLS URL loaded on both devices
+    LOCAL_STREAM,
+    ONLINE_URL
 }
 
 enum class ConnectionState {
@@ -18,6 +18,7 @@ data class RoomData(
     val roomId: String = "",
     val hostUid: String = "",
     val hostName: String = "Host",
+    val leaderUid: String = "", // Who currently controls Play/Pause/Seek
     val guestUid: String? = null,
     val guestName: String? = null,
     val hostOnline: Boolean = true,
@@ -38,6 +39,7 @@ data class PlaybackSyncState(
     val isBuffering: Boolean = false,
     val sequenceNumber: Long = 0L,
     val updatedAtServerMs: Long = 0L,
+    val updatedByUid: String = "",
     val action: String = "PAUSE" // PLAY, PAUSE, SEEK, STOP, HEARTBEAT
 )
 
@@ -47,7 +49,20 @@ data class ChatMessage(
     val senderName: String = "",
     val text: String = "",
     val timestamp: Long = 0L,
-    val isReaction: Boolean = false
+    val isReaction: Boolean = false,
+    val replyToId: String = "",
+    val replyToSender: String = "",
+    val replyToText: String = "",
+    val reactions: Map<String, String> = emptyMap() // uid -> emoji
+)
+
+data class VibeEvent(
+    val id: String = "",
+    val senderUid: String = "",
+    val senderName: String = "",
+    val type: String = "HEARTBEAT", // HEARTBEAT or EMOJI_BURST
+    val emoji: String = "💓",
+    val timestamp: Long = 0L
 )
 
 data class OverlayPreferences(

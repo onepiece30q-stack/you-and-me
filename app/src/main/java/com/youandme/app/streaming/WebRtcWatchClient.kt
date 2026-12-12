@@ -101,15 +101,14 @@ class WebRtcWatchClient(
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
                         _connectionState.value = ConnectionState.CONNECTED
+                        if (isHost) boostSenderVideoQuality()
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
                         _connectionState.value = ConnectionState.RECONNECTING
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
                         _connectionState.value = ConnectionState.ERROR
-                        if (isHost) {
-                            restartIce()
-                        }
+                        if (isHost) restartIce()
                     }
                     PeerConnection.IceConnectionState.CLOSED -> {
                         _connectionState.value = ConnectionState.DISCONNECTED
@@ -153,15 +152,8 @@ class WebRtcWatchClient(
             setEnabled(true)
         }
         _activeVideoTrack.value = videoTrack
-        val videoSender = peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
-        videoSender?.parameters?.let { params ->
-            params.encodings.forEach { enc ->
-                enc.minBitrateBps = 1_500_000
-                enc.maxBitrateBps = 4_500_000
-                enc.maxFramerate = 30
-            }
-            videoSender.parameters = params
-        }
+        peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
+        boostSenderVideoQuality()
 
         val audioConstraints = MediaConstraints()
         localAudioSource = factory.createAudioSource(audioConstraints)
@@ -177,6 +169,35 @@ class WebRtcWatchClient(
             onPositionUpdated = onLocalPlaybackProgress,
             onError = onStreamError
         )
+    }
+
+    /**
+     * Locks WebRTC degradation preference to MAINTAIN_RESOLUTION and forces 2.5 - 5.5 Mbps HD bitrate
+     * so the partner never gets blurry downscaled video.
+     */
+    private fun boostSenderVideoQuality() {
+        val pc = peerConnection ?: return
+        pc.senders.firstOrNull { it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND }?.let { sender ->
+            val params = sender.parameters
+            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            params.encodings.forEach { enc ->
+                enc.minBitrateBps = 2_500_000
+                enc.maxBitrateBps = 5_500_000
+                enc.maxFramerate = 30
+                enc.scaleResolutionDownBy = 1.0
+            }
+            sender.parameters = params
+        }
+    }
+
+    private fun injectHighBitrateSdp(sdp: String): String {
+        return sdp.lines().joinToString("\r\n") { line ->
+            if (line.startsWith("a=fmtp:")) {
+                "$line;x-google-start-bitrate=3000;x-google-min-bitrate=2500;x-google-max-bitrate=6000"
+            } else {
+                line
+            }
+        }
     }
 
     fun startLocalFileStream(uri: Uri): LocalVideoMetadata? {
@@ -199,9 +220,10 @@ class WebRtcWatchClient(
         }
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription) {
-                pc.setLocalDescription(SimpleSdpObserver(), sdp)
+                val hdSdp = SessionDescription(sdp.type, injectHighBitrateSdp(sdp.description))
+                pc.setLocalDescription(SimpleSdpObserver(), hdSdp)
                 scope.launch {
-                    signaling.sendOffer(sdp)
+                    signaling.sendOffer(hdSdp)
                 }
             }
         }, constraints)
@@ -214,8 +236,9 @@ class WebRtcWatchClient(
         }
         pc.createOffer(object : SimpleSdpObserver() {
             override fun onCreateSuccess(sdp: SessionDescription) {
-                pc.setLocalDescription(SimpleSdpObserver(), sdp)
-                scope.launch { signaling.sendOffer(sdp) }
+                val hdSdp = SessionDescription(sdp.type, injectHighBitrateSdp(sdp.description))
+                pc.setLocalDescription(SimpleSdpObserver(), hdSdp)
+                scope.launch { signaling.sendOffer(hdSdp) }
             }
         }, constraints)
     }
@@ -224,12 +247,14 @@ class WebRtcWatchClient(
         scope.launch {
             signaling.observeAnswer().collect { answer ->
                 val pc = peerConnection ?: return@collect
+                val hdAnswer = SessionDescription(answer.type, injectHighBitrateSdp(answer.description))
                 pc.setRemoteDescription(object : SimpleSdpObserver() {
                     override fun onSetSuccess() {
                         hasRemoteDescription = true
                         flushPendingCandidates()
+                        boostSenderVideoQuality()
                     }
-                }, answer)
+                }, hdAnswer)
             }
         }
         scope.launch {
@@ -249,8 +274,9 @@ class WebRtcWatchClient(
                         flushPendingCandidates()
                         pc.createAnswer(object : SimpleSdpObserver() {
                             override fun onCreateSuccess(answer: SessionDescription) {
-                                pc.setLocalDescription(SimpleSdpObserver(), answer)
-                                scope.launch { signaling.sendAnswer(answer) }
+                                val hdAnswer = SessionDescription(answer.type, injectHighBitrateSdp(answer.description))
+                                pc.setLocalDescription(SimpleSdpObserver(), hdAnswer)
+                                scope.launch { signaling.sendAnswer(hdAnswer) }
                             }
                         }, MediaConstraints())
                     }

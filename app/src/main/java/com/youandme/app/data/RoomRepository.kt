@@ -9,6 +9,7 @@ import com.google.firebase.database.ValueEventListener
 import com.youandme.app.model.ChatMessage
 import com.youandme.app.model.PlaybackSyncState
 import com.youandme.app.model.RoomData
+import com.youandme.app.model.VibeEvent
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
@@ -21,7 +22,7 @@ class RoomRepository(
 ) {
     private val roomsRef = db.getReference("rooms")
     private val random = SecureRandom()
-    private val codeChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789" // Excludes ambiguous O/0/I/1
+    private val codeChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
     suspend fun ensureSignedIn(): Result<String> = runCatching {
         val current = auth.currentUser
@@ -45,7 +46,6 @@ class RoomRepository(
         val uid = ensureSignedIn().getOrThrow()
         var roomId = generateRoomCode()
 
-        // Ensure room ID does not collide with an active room
         var attempts = 0
         while (roomsRef.child(roomId).get().await().exists() && attempts < 5) {
             roomId = generateRoomCode()
@@ -57,6 +57,7 @@ class RoomRepository(
             roomId = roomId,
             hostUid = uid,
             hostName = cleanName,
+            leaderUid = uid,
             hostOnline = true,
             createdAt = System.currentTimeMillis(),
             active = true
@@ -86,14 +87,12 @@ class RoomRepository(
             throw IllegalStateException("This watch room has already ended.")
         }
 
-        // Allow host to rejoin their own room
         if (room.hostUid == uid) {
             roomRef.child("hostOnline").setValue(true).await()
             roomRef.child("hostOnline").onDisconnect().setValue(false)
             return@runCatching room.copy(hostOnline = true)
         }
 
-        // Enforce 2-person private room capacity
         if (room.guestUid != null && room.guestUid != uid) {
             throw IllegalStateException("This private room already has two participants.")
         }
@@ -108,6 +107,11 @@ class RoomRepository(
         roomRef.child("guestOnline").onDisconnect().setValue(false)
 
         room.copy(guestUid = uid, guestName = cleanGuestName, guestOnline = true)
+    }
+
+    suspend fun transferLeadership(roomId: String, newLeaderUid: String) {
+        if (newLeaderUid.isBlank()) return
+        roomsRef.child(roomId).child("leaderUid").setValue(newLeaderUid).await()
     }
 
     fun observeRoom(roomId: String): Flow<RoomData?> = callbackFlow {
@@ -134,6 +138,7 @@ class RoomRepository(
             "isBuffering" to state.isBuffering,
             "sequenceNumber" to state.sequenceNumber,
             "updatedAtServerMs" to ServerValue.TIMESTAMP,
+            "updatedByUid" to state.updatedByUid,
             "action" to state.action
         )
         roomsRef.child(roomId).child("playback").setValue(map).await()
@@ -155,7 +160,13 @@ class RoomRepository(
         awaitClose { ref.removeEventListener(listener) }
     }
 
-    suspend fun sendMessage(roomId: String, senderName: String, text: String, isReaction: Boolean = false) {
+    suspend fun sendMessage(
+        roomId: String,
+        senderName: String,
+        text: String,
+        isReaction: Boolean = false,
+        replyTo: ChatMessage? = null
+    ) {
         val uid = currentUid() ?: return
         val msgRef = roomsRef.child(roomId).child("messages").push()
         val msg = ChatMessage(
@@ -164,9 +175,23 @@ class RoomRepository(
             senderName = senderName,
             text = text.trim(),
             timestamp = System.currentTimeMillis(),
-            isReaction = isReaction
+            isReaction = isReaction,
+            replyToId = replyTo?.id ?: "",
+            replyToSender = replyTo?.senderName ?: "",
+            replyToText = replyTo?.text ?: ""
         )
         msgRef.setValue(msg).await()
+    }
+
+    suspend fun reactToMessage(roomId: String, messageId: String, emoji: String) {
+        val uid = currentUid() ?: return
+        roomsRef.child(roomId)
+            .child("messages")
+            .child(messageId)
+            .child("reactions")
+            .child(uid)
+            .setValue(emoji)
+            .await()
     }
 
     fun observeMessages(roomId: String): Flow<List<ChatMessage>> = callbackFlow {
@@ -180,6 +205,34 @@ class RoomRepository(
             override fun onCancelled(error: DatabaseError) {
                 close(error.toException())
             }
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
+    suspend fun sendVibe(roomId: String, senderName: String, type: String, emoji: String) {
+        val uid = currentUid() ?: return
+        val vibeRef = roomsRef.child(roomId).child("vibes").push()
+        val vibe = VibeEvent(
+            id = vibeRef.key ?: return,
+            senderUid = uid,
+            senderName = senderName,
+            type = type,
+            emoji = emoji,
+            timestamp = System.currentTimeMillis()
+        )
+        vibeRef.setValue(vibe).await()
+    }
+
+    fun observeVibes(roomId: String): Flow<VibeEvent> = callbackFlow {
+        val ref = roomsRef.child(roomId).child("vibes").limitToLast(1)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                val last = snapshot.children.lastOrNull()?.getValue(VibeEvent::class.java)
+                if (last != null) trySend(last)
+            }
+
+            override fun onCancelled(error: DatabaseError) {}
         }
         ref.addValueEventListener(listener)
         awaitClose { ref.removeEventListener(listener) }
@@ -222,9 +275,8 @@ class RoomRepository(
     companion object {
         fun extractRoomCode(input: String): String {
             val trimmed = input.trim().uppercase()
-            // Handle deep link format: youandme://join/ABC123
             if (trimmed.contains("JOIN/")) {
-                return trimmed.substringAfterLast("JOIN/").take(6)
+                return trimmed.substringAfterLast("JOIN/").filter { it.isLetterOrDigit() }.take(6)
             }
             return trimmed.filter { it.isLetterOrDigit() }.take(6)
         }

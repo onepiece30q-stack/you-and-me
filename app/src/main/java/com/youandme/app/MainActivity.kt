@@ -1,8 +1,12 @@
 package com.youandme.app
 
+import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.os.Build
 import android.os.Bundle
+import android.util.Rational
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -20,6 +24,27 @@ import com.youandme.app.ui.theme.YouAndMeTheme
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
+
+    private val isInPipState = mutableStateOf(false)
+    private var isCurrentlyInWatchRoom = false
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        isInPipState.value = isInPictureInPictureMode
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (isCurrentlyInWatchRoom && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            enterPictureInPictureMode(params)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -48,8 +73,10 @@ class MainActivity : ComponentActivity() {
                 var activeRoomId by remember { mutableStateOf<String?>(null) }
                 var isLoading by remember { mutableStateOf(false) }
                 var homeError by remember { mutableStateOf<String?>(null) }
+                val inPip by isInPipState
 
-                // Handle deep link invitation (youandme://join/XXXXXX)
+                isCurrentlyInWatchRoom = activeRoomId != null
+
                 LaunchedEffect(deepLinkRoomCode) {
                     if (!deepLinkRoomCode.isNullOrBlank() && activeRoomId == null) {
                         isLoading = true
@@ -120,21 +147,26 @@ class MainActivity : ComponentActivity() {
                     val connState by (client?.connectionState?.collectAsState()
                         ?: remember { mutableStateOf(ConnectionState.IDLE) })
 
+                    val effectiveSender = displayName.ifBlank { if (uiState.isHost) "Host" else "Guest" }
+
                     WatchRoomScreen(
                         uiState = uiState,
-                        displayName = displayName.ifBlank { if (uiState.isHost) "Host" else "Guest" },
+                        displayName = effectiveSender,
                         activeVideoTrack = videoTrack,
                         connectionState = connState,
                         eglBaseContext = client?.eglBase?.eglBaseContext,
+                        isInPipMode = inPip,
                         onSelectLocalVideo = { uri -> watchViewModel.selectLocalVideo(uri) },
                         onSelectOnlineUrl = { url -> watchViewModel.selectOnlineVideoUrl(url) },
                         onTogglePlayPause = { watchViewModel.togglePlayPause() },
                         onSeekTo = { pos -> watchViewModel.seekTo(pos) },
                         onStopPlayback = { watchViewModel.stopPlayback() },
-                        onSendMessage = { text ->
-                            val sender = displayName.ifBlank { if (uiState.isHost) "Host" else "Guest" }
-                            watchViewModel.sendChatMessage(text, sender)
-                        },
+                        onTransferLeadership = { toPartner -> watchViewModel.transferLeadership(toPartner) },
+                        onSendHeartbeat = { watchViewModel.sendHeartbeat(effectiveSender) },
+                        onSendFloatingEmoji = { emoji -> watchViewModel.sendFloatingEmoji(emoji, effectiveSender) },
+                        onSetReplyingTo = { msg -> watchViewModel.setReplyingTo(msg) },
+                        onReactToMessage = { msgId, emoji -> watchViewModel.reactToMessage(msgId, emoji) },
+                        onSendMessage = { text -> watchViewModel.sendChatMessage(text, effectiveSender) },
                         onLeaveRoom = {
                             stopService(Intent(this@MainActivity, HostStreamForegroundService::class.java))
                             watchViewModel.leaveRoom {
