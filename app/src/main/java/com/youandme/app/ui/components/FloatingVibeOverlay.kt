@@ -24,21 +24,9 @@ fun FloatingVibeOverlay(
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        if (laughPulseTrigger > 0L) {
-            key(laughPulseTrigger) {
-                LaughingEdgeGlowOverlay()
-            }
-        }
-        if (heartbeatPulseTrigger > 0L) {
-            key(heartbeatPulseTrigger) {
-                HeartbeatEdgeAndPulseOverlay()
-            }
-        }
-        emojiBursts.forEach { vibe ->
-            key(vibe.id) {
-                RisingEmojiItem(emoji = vibe.emoji)
-            }
-        }
+        if (laughPulseTrigger > 0L) { key(laughPulseTrigger) { LaughingEdgeGlowOverlay() } }
+        if (heartbeatPulseTrigger > 0L) { key(heartbeatPulseTrigger) { HeartbeatEdgeAndPulseOverlay() } }
+        emojiBursts.forEach { vibe -> key(vibe.id) { RisingEmojiItem(emoji = vibe.emoji) } }
     }
 }
 
@@ -46,58 +34,16 @@ fun FloatingVibeOverlay(
 private fun LaughingEdgeGlowOverlay() {
     val glowAlpha = remember { Animatable(0f) }
     val emojiScale = remember { Animatable(0.4f) }
-
     LaunchedEffect(Unit) {
-        glowAlpha.animateTo(0.48f, animationSpec = tween(320, easing = FastOutSlowInEasing))
-        emojiScale.animateTo(1.35f, animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy))
-        glowAlpha.animateTo(0.22f, animationSpec = tween(260))
-        glowAlpha.animateTo(0.42f, animationSpec = tween(260))
-        glowAlpha.animateTo(0f, animationSpec = tween(900))
+        glowAlpha.animateTo(0.48f, tween(320))
+        emojiScale.animateTo(1.35f, spring())
+        glowAlpha.animateTo(0f, tween(900))
     }
-
-    val goldenYellow = Color(0xFFFFD54F)
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .align(Alignment.TopCenter)
-                .alpha(glowAlpha.value)
-                .background(Brush.verticalGradient(listOf(goldenYellow.copy(alpha = 0.75f), Color.Transparent)))
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(64.dp)
-                .align(Alignment.BottomCenter)
-                .alpha(glowAlpha.value)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, goldenYellow.copy(alpha = 0.75f))))
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(52.dp)
-                .align(Alignment.CenterStart)
-                .alpha(glowAlpha.value)
-                .background(Brush.horizontalGradient(listOf(goldenYellow.copy(alpha = 0.75f), Color.Transparent)))
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxHeight()
-                .width(52.dp)
-                .align(Alignment.CenterEnd)
-                .alpha(glowAlpha.value)
-                .background(Brush.horizontalGradient(listOf(Color.Transparent, goldenYellow.copy(alpha = 0.75f))))
-        )
-        Text(
-            text = "😂",
-            fontSize = 58.sp,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .scale(emojiScale.value)
-                .alpha((glowAlpha.value * 2f).coerceIn(0f, 1f))
-        )
+    val y = Color(0xFFFFD54F)
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().height(64.dp).align(Alignment.TopCenter).alpha(glowAlpha.value).background(Brush.verticalGradient(listOf(y.copy(0.75f), Color.Transparent))))
+        Box(Modifier.fillMaxWidth().height(64.dp).align(Alignment.BottomCenter).alpha(glowAlpha.value).background(Brush.verticalGradient(listOf(Color.Transparent, y.copy(0.75f)))))
+        Text("😂", fontSize = 58.sp, modifier = Modifier.align(Alignment.Center).scale(emojiScale.value).alpha((glowAlpha.value * 2f).coerceIn(0f, 1f)))
     }
 }
 
@@ -105,69 +51,27 @@ private fun LaughingEdgeGlowOverlay() {
 private fun HeartbeatEdgeAndPulseOverlay() {
     val scale = remember { Animatable(0.4f) }
     val alpha = remember { Animatable(0.95f) }
-    val romanticPink = Color(0xFFFF6B9D)
-
+    val pink = Color(0xFFFF6B9D)
     LaunchedEffect(Unit) {
-        scale.animateTo(1.5f, animationSpec = tween(420, easing = FastOutSlowInEasing))
-        scale.animateTo(1.1f, animationSpec = tween(220))
-        scale.animateTo(1.6f, animationSpec = tween(420))
-        alpha.animateTo(0f, animationSpec = tween(650))
+        scale.animateTo(1.5f, tween(420))
+        scale.animateTo(1.1f, tween(220))
+        scale.animateTo(1.6f, tween(420))
+        alpha.animateTo(0f, tween(650))
     }
-
-    Box(modifier = Modifier.fillMaxSize()) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .align(Alignment.TopCenter)
-                .alpha(alpha.value * 0.45f)
-                .background(Brush.verticalGradient(listOf(romanticPink, Color.Transparent)))
-        )
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(54.dp)
-                .align(Alignment.BottomCenter)
-                .alpha(alpha.value * 0.45f)
-                .background(Brush.verticalGradient(listOf(Color.Transparent, romanticPink)))
-        )
-        Text(
-            text = "💓",
-            fontSize = 64.sp,
-            modifier = Modifier
-                .align(Alignment.Center)
-                .scale(scale.value)
-                .alpha(alpha.value)
-        )
+    Box(Modifier.fillMaxSize()) {
+        Box(Modifier.fillMaxWidth().height(54.dp).align(Alignment.TopCenter).alpha(alpha.value * 0.45f).background(Brush.verticalGradient(listOf(pink, Color.Transparent))))
+        Box(Modifier.fillMaxWidth().height(54.dp).align(Alignment.BottomCenter).alpha(alpha.value * 0.45f).background(Brush.verticalGradient(listOf(Color.Transparent, pink))))
+        Text("💓", fontSize = 64.sp, modifier = Modifier.align(Alignment.Center).scale(scale.value).alpha(alpha.value))
     }
 }
 
 @Composable
 private fun RisingEmojiItem(emoji: String) {
-    val startOffsetX = remember { Random.nextInt(16, 76) }
-    val progress = remember { Animatable(0f) }
-
-    LaunchedEffect(Unit) {
-        progress.animateTo(
-            targetValue = 1f,
-            animationSpec = tween(durationMillis = 2400, easing = FastOutSlowInEasing)
-        )
-    }
-
-    val yOffset = (-230f * progress.value).dp
-    val alpha = if (progress.value < 0.7f) 1f else (1f - (progress.value - 0.7f) / 0.3f).coerceIn(0f, 1f)
-
-    Box(
-        modifier = Modifier.fillMaxSize(),
-        contentAlignment = Alignment.BottomEnd
-    ) {
-        Text(
-            text = emoji,
-            fontSize = 30.sp,
-            modifier = Modifier
-                .padding(end = startOffsetX.dp, bottom = 54.dp)
-                .offset(y = yOffset)
-                .alpha(alpha)
-        )
+    val x = remember { Random.nextInt(16, 76) }
+    val p = remember { Animatable(0f) }
+    LaunchedEffect(Unit) { p.animateTo(1f, tween(2400)) }
+    val a = if (p.value < 0.7f) 1f else (1f - (p.value - 0.7f) / 0.3f).coerceIn(0f, 1f)
+    Box(Modifier.fillMaxSize(), contentAlignment = Alignment.BottomEnd) {
+        Text(emoji, fontSize = 30.sp, modifier = Modifier.padding(end = x.dp, bottom = 54.dp).offset(y = (-230f * p.value).dp).alpha(a))
     }
 }
