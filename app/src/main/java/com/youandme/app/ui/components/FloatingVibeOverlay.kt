@@ -24,21 +24,16 @@ fun FloatingVibeOverlay(
     modifier: Modifier = Modifier
 ) {
     Box(modifier = modifier.fillMaxSize()) {
-        // Warm golden-yellow edge glow when a laughing emoji (😂 / 🤣) is sent
         if (laughPulseTrigger > 0L) {
             key(laughPulseTrigger) {
                 LaughingEdgeGlowOverlay()
             }
         }
-
-        // Romantic pink edge glow & center heartbeat pulse when Heart / Miss You (💓 / ❤️) is sent
         if (heartbeatPulseTrigger > 0L) {
             key(heartbeatPulseTrigger) {
                 HeartbeatEdgeAndPulseOverlay()
             }
         }
-
-        // Rising Emoji Balloons on the right side
         emojiBursts.forEach { vibe ->
             key(vibe.id) {
                 RisingEmojiItem(emoji = vibe.emoji)
@@ -63,60 +58,38 @@ private fun LaughingEdgeGlowOverlay() {
     val goldenYellow = Color(0xFFFFD54F)
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Top yellow edge aura
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
                 .align(Alignment.TopCenter)
                 .alpha(glowAlpha.value)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(goldenYellow.copy(alpha = 0.75f), Color.Transparent)
-                    )
-                )
+                .background(Brush.verticalGradient(listOf(goldenYellow.copy(alpha = 0.75f), Color.Transparent)))
         )
-        // Bottom yellow edge aura
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(64.dp)
                 .align(Alignment.BottomCenter)
                 .alpha(glowAlpha.value)
-                .background(
-                    Brush.verticalGradient(
-                        listOf(Color.Transparent, goldenYellow.copy(alpha = 0.75f))
-                    )
-                )
+                .background(Brush.verticalGradient(listOf(Color.Transparent, goldenYellow.copy(alpha = 0.75f))))
         )
-        // Left yellow edge aura
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(52.dp)
                 .align(Alignment.CenterStart)
                 .alpha(glowAlpha.value)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(goldenYellow.copy(alpha = 0.75f), Color.Transparent)
-                    )
-                )
+                .background(Brush.horizontalGradient(listOf(goldenYellow.copy(alpha = 0.75f), Color.Transparent)))
         )
-        // Right yellow edge aura
         Box(
             modifier = Modifier
                 .fillMaxHeight()
                 .width(52.dp)
                 .align(Alignment.CenterEnd)
                 .alpha(glowAlpha.value)
-                .background(
-                    Brush.horizontalGradient(
-                        listOf(Color.Transparent, goldenYellow.copy(alpha = 0.75f))
-                    )
-                )
+                .background(Brush.horizontalGradient(listOf(Color.Transparent, goldenYellow.copy(alpha = 0.75f))))
         )
-
-        // Joyful Center Laugh Pulse
         Text(
             text = "😂",
             fontSize = 58.sp,
@@ -142,7 +115,6 @@ private fun HeartbeatEdgeAndPulseOverlay() {
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Subtle pink edge glow around the screen
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -159,7 +131,6 @@ private fun HeartbeatEdgeAndPulseOverlay() {
                 .alpha(alpha.value * 0.45f)
                 .background(Brush.verticalGradient(listOf(Color.Transparent, romanticPink)))
         )
-
         Text(
             text = "💓",
             fontSize = 64.sp,
