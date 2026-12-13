@@ -1,6 +1,7 @@
 package com.youandme.app.streaming
 
 import android.content.Context
+import android.media.AudioManager
 import android.net.Uri
 import com.youandme.app.BuildConfig
 import com.youandme.app.model.ConnectionState
@@ -12,6 +13,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.webrtc.*
+import org.webrtc.audio.JavaAudioDeviceModule
+import java.nio.ByteBuffer
 
 class WebRtcWatchClient(
     private val context: Context,
@@ -30,6 +33,7 @@ class WebRtcWatchClient(
     private var localVideoSource: VideoSource? = null
     private var localAudioSource: AudioSource? = null
     private var localStreamer: LocalVideoFrameStreamer? = null
+    private var audioDeviceModule: JavaAudioDeviceModule? = null
 
     private val _connectionState = MutableStateFlow(ConnectionState.IDLE)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -41,7 +45,16 @@ class WebRtcWatchClient(
     private var hasRemoteDescription = false
 
     init {
+        configureMediaAudioRouting()
         initFactory()
+    }
+
+    private fun configureMediaAudioRouting() {
+        runCatching {
+            val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            audioManager.mode = AudioManager.MODE_NORMAL
+            audioManager.isSpeakerphoneOn = true
+        }
     }
 
     private fun initFactory() {
@@ -58,7 +71,39 @@ class WebRtcWatchClient(
         )
         val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
 
+        // Inject decoded movie PCM frames directly into WebRTC's outgoing audio pipeline
+        val externalAudioProcessor = ExternalAudioProcessingFactory().apply {
+            setCapturePostProcessing(object : ExternalAudioProcessingFactory.AudioProcessing {
+                override fun initialize(sampleRateHz: Int, numChannels: Int) {}
+                override fun reset(newRate: Int) {}
+                override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
+                    val bytesNeeded = buffer.remaining()
+                    val moviePcm = localStreamer?.drainWebRtcAudioFrame(bytesNeeded)
+                    buffer.rewind()
+                    if (moviePcm != null && moviePcm.size >= bytesNeeded) {
+                        buffer.put(moviePcm, 0, bytesNeeded)
+                    } else {
+                        // Silence when paused or no movie loaded (never leak mic audio)
+                        while (buffer.hasRemaining()) {
+                            buffer.put(0)
+                        }
+                    }
+                    buffer.rewind()
+                }
+            })
+        }
+
+        audioDeviceModule = JavaAudioDeviceModule.builder(context.applicationContext)
+            .setSampleRate(48000)
+            .setUseStereoInput(true)
+            .setUseStereoOutput(true)
+            .setUseHardwareAcousticEchoCanceler(false)
+            .setUseHardwareNoiseSuppressor(false)
+            .createAudioDeviceModule()
+
         peerConnectionFactory = PeerConnectionFactory.builder()
+            .setAudioDeviceModule(audioDeviceModule)
+            .setAudioProcessingFactory(externalAudioProcessor)
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
@@ -101,6 +146,7 @@ class WebRtcWatchClient(
                     PeerConnection.IceConnectionState.CONNECTED,
                     PeerConnection.IceConnectionState.COMPLETED -> {
                         _connectionState.value = ConnectionState.CONNECTED
+                        configureMediaAudioRouting()
                         if (isHost) boostSenderVideoQuality()
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
@@ -119,9 +165,18 @@ class WebRtcWatchClient(
 
             override fun onTrack(transceiver: RtpTransceiver) {
                 val track = transceiver.receiver.track()
-                if (!isHost && track is VideoTrack) {
-                    track.setEnabled(true)
-                    _activeVideoTrack.value = track
+                if (!isHost) {
+                    when (track) {
+                        is VideoTrack -> {
+                            track.setEnabled(true)
+                            _activeVideoTrack.value = track
+                        }
+                        is AudioTrack -> {
+                            track.setEnabled(true)
+                            track.setVolume(10.0)
+                            configureMediaAudioRouting()
+                        }
+                    }
                 }
             }
 
@@ -155,10 +210,16 @@ class WebRtcWatchClient(
         peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
         boostSenderVideoQuality()
 
-        val audioConstraints = MediaConstraints()
+        val audioConstraints = MediaConstraints().apply {
+            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
+            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "false"))
+        }
         localAudioSource = factory.createAudioSource(audioConstraints)
         val audioTrack = factory.createAudioTrack("youandme_audio", localAudioSource).apply {
             setEnabled(true)
+            setVolume(10.0)
         }
         peerConnection?.addTrack(audioTrack, listOf("youandme_stream"))
 
@@ -171,10 +232,6 @@ class WebRtcWatchClient(
         )
     }
 
-    /**
-     * Locks WebRTC degradation preference to MAINTAIN_RESOLUTION and forces 2.5 - 5.5 Mbps HD bitrate
-     * so the partner never gets blurry downscaled video.
-     */
     private fun boostSenderVideoQuality() {
         val pc = peerConnection ?: return
         pc.senders.firstOrNull { it.track()?.kind() == MediaStreamTrack.VIDEO_TRACK_KIND }?.let { sender ->
@@ -192,10 +249,15 @@ class WebRtcWatchClient(
 
     private fun injectHighBitrateSdp(sdp: String): String {
         return sdp.lines().joinToString("\r\n") { line ->
-            if (line.startsWith("a=fmtp:")) {
-                "$line;x-google-start-bitrate=3000;x-google-min-bitrate=2500;x-google-max-bitrate=6000"
-            } else {
-                line
+            when {
+                line.startsWith("a=fmtp:") && line.contains("111") -> {
+                    // Boost Opus movie audio to 128kbps Stereo
+                    "$line;stereo=1;sprop-stereo=1;maxaveragebitrate=128000"
+                }
+                line.startsWith("a=fmtp:") -> {
+                    "$line;x-google-start-bitrate=3000;x-google-min-bitrate=2500;x-google-max-bitrate=6000"
+                }
+                else -> line
             }
         }
     }
@@ -311,6 +373,7 @@ class WebRtcWatchClient(
             localVideoSource?.dispose()
             localAudioSource?.dispose()
             surfaceTextureHelper?.dispose()
+            audioDeviceModule?.release()
             peerConnectionFactory?.dispose()
             eglBase.release()
         }

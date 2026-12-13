@@ -12,7 +12,6 @@ import android.os.VibrationEffect
 import android.os.Vibrator
 import android.util.Rational
 import android.view.ViewGroup
-import android.view.WindowManager
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -86,6 +85,20 @@ fun WatchRoomScreen(
     val activity = context as? Activity
     val clipboard = LocalClipboardManager.current
 
+    val videoPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(
+                    uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                )
+            }
+            onSelectLocalVideo(uri)
+        }
+    }
+
     var isFullScreen by remember { mutableStateOf(false) }
     var isScreenLocked by remember { mutableStateOf(false) }
     var showFullScreenChatDrawer by remember { mutableStateOf(false) }
@@ -98,7 +111,6 @@ fun WatchRoomScreen(
         runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull() ?: "youandme"
     }
 
-    // Haptic vibration when partner taps Heartbeat 💓
     LaunchedEffect(uiState.heartbeatPulseTrigger) {
         if (uiState.heartbeatPulseTrigger > 0L) {
             runCatching {
@@ -113,7 +125,6 @@ fun WatchRoomScreen(
         }
     }
 
-    // Subtle soft vibration tick when a normal chat message arrives from partner
     LaunchedEffect(uiState.subtleMessageVibrateTrigger) {
         if (uiState.subtleMessageVibrateTrigger > 0L) {
             runCatching {
@@ -208,7 +219,6 @@ fun WatchRoomScreen(
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    // Leadership Transfer Crown Button (Host can pass/reclaim control)
                     if (uiState.isHost && room.guestUid != null) {
                         IconButton(
                             onClick = { onTransferLeadership(!partnerIsLeader) }
@@ -221,7 +231,6 @@ fun WatchRoomScreen(
                         }
                     }
 
-                    // Picture-in-Picture Mini-Player Button
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                         IconButton(
                             onClick = {
@@ -239,7 +248,6 @@ fun WatchRoomScreen(
                         }
                     }
 
-                    // Share Clickable Invite Link
                     IconButton(
                         onClick = {
                             val inviteLink = "https://$projectId.web.app/join/${room.roomId}"
@@ -261,7 +269,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Leadership / Auto-Pause Status Banner
             if (partnerIsLeader) {
                 Surface(
                     color = StatusAmber.copy(alpha = 0.16f),
@@ -311,7 +318,6 @@ fun WatchRoomScreen(
                             val isLeftSide = change.position.x < size.width / 2f
                             val deltaFraction = -dragAmount / size.height.coerceAtLeast(1)
                             if (isLeftSide && activity != null) {
-                                // Brightness gesture
                                 val lp = activity.window.attributes
                                 val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
                                 val updated = (current + deltaFraction).coerceIn(0.05f, 1.0f)
@@ -319,7 +325,6 @@ fun WatchRoomScreen(
                                 activity.window.attributes = lp
                                 gestureHudText = "☀️ Brightness ${(updated * 100).toInt()}%"
                             } else {
-                                // Volume gesture
                                 val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
                                 val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
                                 val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
@@ -370,7 +375,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Floating Emoji Burst & Heartbeat Vibe Overlay
             if (!isInPipMode) {
                 FloatingVibeOverlay(
                     emojiBursts = uiState.activeEmojiBursts,
@@ -379,7 +383,6 @@ fun WatchRoomScreen(
                 )
             }
 
-            // Full-Screen Right-to-Left Floating Chat Overlay
             if (isFullScreen && !isInPipMode) {
                 FloatingChatOverlay(
                     floatingMessages = uiState.floatingQueue,
@@ -387,7 +390,6 @@ fun WatchRoomScreen(
                 )
             }
 
-            // Gesture Brightness / Volume / Seek HUD Pill
             if (gestureHudText != null) {
                 Surface(
                     color = NavyBackground.copy(alpha = 0.8f),
@@ -404,7 +406,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Screen Lock Mode (Shows only Unlock button)
             if (isScreenLocked && !isInPipMode) {
                 if (showControlsOverlay) {
                     IconButton(
@@ -420,14 +421,12 @@ fun WatchRoomScreen(
                     }
                 }
             } else if (showControlsOverlay && !isInPipMode) {
-                // Unlocked Video Player Controls Overlay
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(Color.Black.copy(alpha = 0.42f))
                         .padding(12.dp)
                 ) {
-                    // Top Row: Title + Screen Lock Icon
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -458,7 +457,6 @@ fun WatchRoomScreen(
                         }
                     }
 
-                    // Center Play / Pause / Seek Controls (Active for Host or Appointed Leader!)
                     if (uiState.canControlPlayback) {
                         Row(
                             modifier = Modifier.align(Alignment.Center),
@@ -502,7 +500,6 @@ fun WatchRoomScreen(
                         }
                     }
 
-                    // Bottom Seek Bar & Full-Screen Actions
                     Column(modifier = Modifier.align(Alignment.BottomCenter)) {
                         if (playback.durationMs > 0L) {
                             Slider(
@@ -530,7 +527,6 @@ fun WatchRoomScreen(
                             )
 
                             Row(verticalAlignment = Alignment.CenterVertically) {
-                                // Heartbeat "Miss You" Vibe Tap 💓
                                 IconButton(onClick = onSendHeartbeat) {
                                     Text("💓", fontSize = 18.sp)
                                 }
@@ -565,7 +561,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Collapsible Side Chat Drawer in Full-Screen Mode
             if (isFullScreen && showFullScreenChatDrawer && !isInPipMode) {
                 ChatPanel(
                     messages = uiState.messages,
@@ -583,7 +578,6 @@ fun WatchRoomScreen(
             }
         }
 
-        // Portrait Mode: Media Source Bar + Quick Reactions + Normal Chat Panel
         if (!isFullScreen && !isInPipMode) {
             if (uiState.isHost) {
                 Row(
@@ -622,7 +616,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Quick Floating Emoji Burst + Heartbeat Vibe Strip
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -654,7 +647,6 @@ fun WatchRoomScreen(
                 )
             }
 
-            // Full Real-Time Chat Panel with Replies & Reactions
             ChatPanel(
                 messages = uiState.messages,
                 currentUid = uiState.currentUid,

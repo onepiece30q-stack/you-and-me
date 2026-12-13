@@ -16,6 +16,8 @@ import org.webrtc.CapturerObserver
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoFrame
 import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.concurrent.LinkedBlockingQueue
 
 data class LocalVideoMetadata(
     val uri: Uri,
@@ -28,7 +30,7 @@ data class LocalVideoMetadata(
 /**
  * Decodes a local video file from the Host's phone using hardware MediaCodec,
  * renders video frames directly into WebRTC's SurfaceTextureHelper for P2P streaming,
- * plays audio locally on the Host, and exposes play/pause/seek controls.
+ * plays audio locally on the Host, AND feeds 48kHz Stereo PCM audio into WebRTC for the Partner.
  */
 class LocalVideoFrameStreamer(
     private val context: Context,
@@ -59,6 +61,15 @@ class LocalVideoFrameStreamer(
     private var currentUri: Uri? = null
     private var outputSurface: Surface? = null
 
+    // Ring queue of 48kHz Stereo 16-bit PCM chunks (each 10ms = 1920 bytes) for WebRTC Partner audio
+    private val webRtcAudioQueue = LinkedBlockingQueue<ByteArray>(250)
+    private var leftoverPcm = ByteArray(0)
+
+    fun drainWebRtcAudioFrame(bytesNeeded: Int): ByteArray? {
+        if (!isPlaying) return null
+        return webRtcAudioQueue.poll()
+    }
+
     fun inspectVideo(uri: Uri): LocalVideoMetadata {
         val retriever = MediaMetadataRetriever()
         return try {
@@ -77,11 +88,12 @@ class LocalVideoFrameStreamer(
         stop()
         currentUri = uri
         isPlaying = startPlaying
+        webRtcAudioQueue.clear()
+        leftoverPcm = ByteArray(0)
 
         val meta = inspectVideo(uri)
         durationMs = meta.durationMs
 
-        // Ensure dimensions are even for H.264/VP8 encoders and cap at 720p for smooth mobile upload
         val scale = if (meta.width > 1280) 1280f / meta.width else 1f
         val targetWidth = ((meta.width * scale).toInt() / 2) * 2
         val targetHeight = ((meta.height * scale).toInt() / 2) * 2
@@ -104,6 +116,7 @@ class LocalVideoFrameStreamer(
 
     fun pause() {
         isPlaying = false
+        webRtcAudioQueue.clear()
         onPositionUpdated(currentPositionMs, durationMs, false)
     }
 
@@ -111,6 +124,7 @@ class LocalVideoFrameStreamer(
         val clamped = positionMs.coerceIn(0L, durationMs)
         currentPositionMs = clamped
         pendingSeekUs = clamped * 1000L
+        webRtcAudioQueue.clear()
         onPositionUpdated(currentPositionMs, durationMs, isPlaying)
     }
 
@@ -142,7 +156,6 @@ class LocalVideoFrameStreamer(
             var lastReportMs = 0L
 
             while (currentCoroutineContext().isActive) {
-                // Handle seek requests
                 val seekTarget = pendingSeekUs
                 if (seekTarget >= 0L) {
                     extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
@@ -183,7 +196,6 @@ class LocalVideoFrameStreamer(
                         break
                     }
 
-                    // Pace frame rendering to match video FPS
                     val ptsUs = bufferInfo.presentationTimeUs
                     val elapsedMediaMs = (ptsUs - basePtsUs) / 1000L
                     val elapsedWallMs = SystemClock.elapsedRealtime() - baseWallClockMs
@@ -191,7 +203,6 @@ class LocalVideoFrameStreamer(
                     if (sleepMs in 1..500) {
                         delay(sleepMs)
                     } else if (sleepMs < -250) {
-                        // Resync clock if decoder stalled
                         basePtsUs = ptsUs
                         baseWallClockMs = SystemClock.elapsedRealtime()
                     }
@@ -227,73 +238,68 @@ class LocalVideoFrameStreamer(
             extractor.setDataSource(context, uri, null)
             val audioTrackIndex = (0 until extractor.trackCount).firstOrNull { idx ->
                 extractor.getTrackFormat(idx).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
-            } ?: return // Video has no audio track
+            } ?: return
 
             extractor.selectTrack(audioTrackIndex)
             val format = extractor.getTrackFormat(audioTrackIndex)
             val mime = format.getString(MediaFormat.KEY_MIME)!!
-            val sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-            val channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
-
-            val channelMask = if (channelCount == 1) {
-                AudioFormat.CHANNEL_OUT_MONO
-            } else {
-                AudioFormat.CHANNEL_OUT_STEREO
-            }
-
-            val minBufSize = AudioTrack.getMinBufferSize(
-                sampleRate,
-                channelMask,
-                AudioFormat.ENCODING_PCM_16BIT
-            )
-
-            audioTrack = AudioTrack.Builder()
-                .setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_MEDIA)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                        .build()
-                )
-                .setAudioFormat(
-                    AudioFormat.Builder()
-                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                        .setSampleRate(sampleRate)
-                        .setChannelMask(channelMask)
-                        .build()
-                )
-                .setBufferSizeInBytes(minBufSize * 2)
-                .setTransferMode(AudioTrack.MODE_STREAM)
-                .build()
-            audioTrack.play()
+            var sampleRate = format.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+            var channelCount = format.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
 
             decoder = MediaCodec.createDecoderByType(mime).apply {
                 configure(format, null, null, 0)
                 start()
             }
 
+            fun createStereoTrack(rate: Int): AudioTrack {
+                val minBuf = AudioTrack.getMinBufferSize(
+                    rate,
+                    AudioFormat.CHANNEL_OUT_STEREO,
+                    AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+                return AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(rate)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_STEREO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .setTransferMode(AudioTrack.MODE_STREAM)
+                    .build().apply { play() }
+            }
+
+            audioTrack = createStereoTrack(sampleRate)
+
             val bufferInfo = MediaCodec.BufferInfo()
             var lastAudioSeekMs = -1L
 
             while (currentCoroutineContext().isActive) {
-                // Keep audio aligned with video position on seek
                 val targetSeek = pendingSeekUs
                 if (targetSeek >= 0L && (targetSeek / 1000L) != lastAudioSeekMs) {
                     lastAudioSeekMs = targetSeek / 1000L
                     extractor.seekTo(targetSeek, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     decoder.flush()
-                    audioTrack.pause()
-                    audioTrack.flush()
-                    audioTrack.play()
+                    audioTrack?.pause()
+                    audioTrack?.flush()
+                    audioTrack?.play()
                 }
 
                 if (!isPlaying) {
-                    if (audioTrack.playState == AudioTrack.PLAYSTATE_PLAYING) {
+                    if (audioTrack?.playState == AudioTrack.PLAYSTATE_PLAYING) {
                         audioTrack.pause()
                     }
                     delay(40)
                     continue
-                } else if (audioTrack.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                    audioTrack.play()
+                } else if (audioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                    audioTrack?.play()
                 }
 
                 val inIndex = decoder.dequeueInputBuffer(10_000)
@@ -307,13 +313,28 @@ class LocalVideoFrameStreamer(
                 }
 
                 val outIndex = decoder.dequeueOutputBuffer(bufferInfo, 10_000)
-                if (outIndex >= 0) {
+                if (outIndex == MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                    val newFormat = decoder.outputFormat
+                    sampleRate = newFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
+                    channelCount = newFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+                    audioTrack?.stop()
+                    audioTrack?.release()
+                    audioTrack = createStereoTrack(sampleRate)
+                } else if (outIndex >= 0) {
                     val outBuffer: ByteBuffer = decoder.getOutputBuffer(outIndex)!!
-                    val pcmChunk = ByteArray(bufferInfo.size)
-                    outBuffer.get(pcmChunk)
+                    val rawChunk = ByteArray(bufferInfo.size)
+                    outBuffer.get(rawChunk)
                     outBuffer.clear()
                     decoder.releaseOutputBuffer(outIndex, false)
-                    audioTrack.write(pcmChunk, 0, pcmChunk.size)
+
+                    if (rawChunk.isNotEmpty()) {
+                        // Downmix/upmix any channel count (Mono, Stereo, 5.1 surround) to clean Stereo PCM
+                        val stereoChunk = normalizeToStereoPcm(rawChunk, channelCount)
+                        // Play locally on Host phone
+                        audioTrack?.write(stereoChunk, 0, stereoChunk.size)
+                        // Resample to 48kHz Stereo and enqueue 10ms frames (1920 bytes) for WebRTC Partner
+                        enqueueForWebRtc(stereoChunk, sampleRate)
+                    }
                 }
             }
         } catch (_: Exception) {
@@ -329,8 +350,75 @@ class LocalVideoFrameStreamer(
         }
     }
 
+    private fun normalizeToStereoPcm(pcm: ByteArray, channels: Int): ByteArray {
+        if (channels == 2) return pcm
+        val shortBuf = ByteBuffer.wrap(pcm).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val totalSamples = shortBuf.remaining()
+        if (channels == 1) {
+            val out = ByteArray(totalSamples * 4)
+            val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+            for (i in 0 until totalSamples) {
+                val s = shortBuf.get(i)
+                outBuf.put(s)
+                outBuf.put(s)
+            }
+            return out
+        }
+        // 5.1 / multi-channel: take Front-Left (ch 0) & Front-Right (ch 1)
+        val frames = totalSamples / channels.coerceAtLeast(1)
+        val out = ByteArray(frames * 4)
+        val outBuf = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (f in 0 until frames) {
+            val base = f * channels
+            outBuf.put(shortBuf.get(base))
+            outBuf.put(shortBuf.get(base + 1))
+        }
+        return out
+    }
+
+    private fun enqueueForWebRtc(stereoPcm: ByteArray, srcSampleRate: Int) {
+        val resampled48k = if (srcSampleRate == 48000) {
+            stereoPcm
+        } else {
+            resampleStereoPcm(stereoPcm, srcSampleRate, 48000)
+        }
+
+        val combined = ByteArray(leftoverPcm.size + resampled48k.size)
+        System.arraycopy(leftoverPcm, 0, combined, 0, leftoverPcm.size)
+        System.arraycopy(resampled48k, 0, combined, leftoverPcm.size, resampled48k.size)
+
+        // 10ms at 48kHz Stereo 16-bit = 480 * 2 channels * 2 bytes = 1920 bytes
+        val frameBytes = 1920
+        var offset = 0
+        while (offset + frameBytes <= combined.size) {
+            val frame = combined.copyOfRange(offset, offset + frameBytes)
+            if (!webRtcAudioQueue.offer(frame)) {
+                webRtcAudioQueue.poll()
+                webRtcAudioQueue.offer(frame)
+            }
+            offset += frameBytes
+        }
+        leftoverPcm = combined.copyOfRange(offset, combined.size)
+    }
+
+    private fun resampleStereoPcm(input: ByteArray, srcRate: Int, dstRate: Int): ByteArray {
+        val inShorts = ByteBuffer.wrap(input).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        val inFrames = inShorts.remaining() / 2
+        if (inFrames <= 0) return ByteArray(0)
+        val outFrames = ((inFrames.toLong() * dstRate) / srcRate).toInt().coerceAtLeast(1)
+        val out = ByteArray(outFrames * 4)
+        val outShorts = ByteBuffer.wrap(out).order(ByteOrder.LITTLE_ENDIAN).asShortBuffer()
+        for (i in 0 until outFrames) {
+            val srcIdx = ((i.toLong() * inFrames) / outFrames).toInt().coerceIn(0, inFrames - 1)
+            outShorts.put(inShorts.get(srcIdx * 2))
+            outShorts.put(inShorts.get(srcIdx * 2 + 1))
+        }
+        return out
+    }
+
     fun stop() {
         isPlaying = false
+        webRtcAudioQueue.clear()
         videoJob?.cancel()
         audioJob?.cancel()
         runCatching {
