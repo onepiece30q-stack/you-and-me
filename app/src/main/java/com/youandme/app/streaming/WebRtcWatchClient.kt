@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
-import java.nio.ByteBuffer
 
 class WebRtcWatchClient(
     private val context: Context,
@@ -71,28 +70,6 @@ class WebRtcWatchClient(
         )
         val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
 
-        // Inject decoded movie PCM frames directly into WebRTC's outgoing audio pipeline
-        val externalAudioProcessor = ExternalAudioProcessingFactory().apply {
-            setCapturePostProcessing(object : ExternalAudioProcessingFactory.AudioProcessing {
-                override fun initialize(sampleRateHz: Int, numChannels: Int) {}
-                override fun reset(newRate: Int) {}
-                override fun process(numBands: Int, numFrames: Int, buffer: ByteBuffer) {
-                    val bytesNeeded = buffer.remaining()
-                    val moviePcm = localStreamer?.drainWebRtcAudioFrame(bytesNeeded)
-                    buffer.rewind()
-                    if (moviePcm != null && moviePcm.size >= bytesNeeded) {
-                        buffer.put(moviePcm, 0, bytesNeeded)
-                    } else {
-                        // Silence when paused or no movie loaded (never leak mic audio)
-                        while (buffer.hasRemaining()) {
-                            buffer.put(0)
-                        }
-                    }
-                    buffer.rewind()
-                }
-            })
-        }
-
         audioDeviceModule = JavaAudioDeviceModule.builder(context.applicationContext)
             .setSampleRate(48000)
             .setUseStereoInput(true)
@@ -103,7 +80,6 @@ class WebRtcWatchClient(
 
         peerConnectionFactory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(audioDeviceModule)
-            .setAudioProcessingFactory(externalAudioProcessor)
             .setVideoEncoderFactory(encoderFactory)
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
@@ -251,7 +227,6 @@ class WebRtcWatchClient(
         return sdp.lines().joinToString("\r\n") { line ->
             when {
                 line.startsWith("a=fmtp:") && line.contains("111") -> {
-                    // Boost Opus movie audio to 128kbps Stereo
                     "$line;stereo=1;sprop-stereo=1;maxaveragebitrate=128000"
                 }
                 line.startsWith("a=fmtp:") -> {
