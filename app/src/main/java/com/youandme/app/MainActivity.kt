@@ -176,6 +176,23 @@ class MainActivity : ComponentActivity() {
                             prefs.edit().putString("chat_wallpaper_uri", newWallUri).apply()
                         },
                         overlayPrefs = overlayPrefs,
+                        onOverlayPrefsChange = { newPrefs ->
+                            overlayPrefs = newPrefs
+                            prefs.edit()
+                                .putBoolean("overlay_enabled", newPrefs.enabled)
+                                .putInt("overlay_duration", newPrefs.durationSeconds)
+                                .apply()
+                        },
+                        directMessages = directMessages,
+                        onSendDirectMessage = { text ->
+                            scope.launch {
+                                hubRepository.sendDirectMessage(
+                                    pairId = pairId,
+                                    senderName = displayName.ifBlank { "Me" },
+                                    text = text
+                                )
+                            }
+                        },
                         onSendDirectSticker = { art, label, imgBase64 ->
                             scope.launch {
                                 hubRepository.sendDirectMessage(
