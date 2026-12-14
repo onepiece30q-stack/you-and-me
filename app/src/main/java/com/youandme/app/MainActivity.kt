@@ -13,9 +13,9 @@ import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.youandme.app.data.CoupleHubRepository
 import com.youandme.app.data.RoomRepository
-import com.youandme.app.model.ConnectionState
-import com.youandme.app.model.OverlayPreferences
+import com.youandme.app.model.*
 import com.youandme.app.streaming.HostStreamForegroundService
 import com.youandme.app.ui.WatchRoomViewModel
 import com.youandme.app.ui.screens.HomeScreen
@@ -56,10 +56,24 @@ class MainActivity : ComponentActivity() {
         setContent {
             YouAndMeTheme {
                 val scope = rememberCoroutineScope()
-                val repository = remember { RoomRepository() }
+                val roomRepository = remember { RoomRepository() }
+                val hubRepository = remember { CoupleHubRepository() }
 
                 var displayName by remember {
                     mutableStateOf(prefs.getString("display_name", "") ?: "")
+                }
+                var profileBio by remember {
+                    mutableStateOf(prefs.getString("profile_bio", "") ?: "")
+                }
+                var profilePhotoUri by remember {
+                    mutableStateOf(prefs.getString("profile_photo_uri", null))
+                }
+                var chatTheme by remember {
+                    val savedName = prefs.getString("chat_theme", ChatThemeStyle.MIDNIGHT_ROMANCE.name)
+                    mutableStateOf(
+                        runCatching { ChatThemeStyle.valueOf(savedName ?: "") }
+                            .getOrDefault(ChatThemeStyle.MIDNIGHT_ROMANCE)
+                    )
                 }
                 var overlayPrefs by remember {
                     mutableStateOf(
@@ -70,6 +84,7 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                var coupleProfile by remember { mutableStateOf(CoupleProfile()) }
                 var activeRoomId by remember { mutableStateOf<String?>(null) }
                 var isLoading by remember { mutableStateOf(false) }
                 var homeError by remember { mutableStateOf<String?>(null) }
@@ -77,10 +92,42 @@ class MainActivity : ComponentActivity() {
 
                 isCurrentlyInWatchRoom = activeRoomId != null
 
+                LaunchedEffect(Unit) {
+                    runCatching {
+                        val synced = hubRepository.syncMyProfile(displayName, profileBio)
+                        coupleProfile = synced
+                        hubRepository.observeMyProfile(synced.uid).collect { latest ->
+                            if (latest != null) coupleProfile = latest
+                        }
+                    }
+                }
+
+                val pairId = coupleProfile.couplePairId.ifBlank { "solo_${coupleProfile.uid}" }
+                val directMessages by (if (coupleProfile.uid.isNotBlank()) {
+                    hubRepository.observeDirectMessages(pairId).collectAsState(initial = emptyList())
+                } else {
+                    remember { mutableStateOf(emptyList()) }
+                })
+                val vaultNotes by (if (coupleProfile.uid.isNotBlank()) {
+                    hubRepository.observeVaultNotes(pairId).collectAsState(initial = emptyList())
+                } else {
+                    remember { mutableStateOf(emptyList()) }
+                })
+                val watchHistory by (if (coupleProfile.uid.isNotBlank()) {
+                    hubRepository.observeWatchHistory(pairId).collectAsState(initial = emptyList())
+                } else {
+                    remember { mutableStateOf(emptyList()) }
+                })
+                val puzzleState by (if (coupleProfile.uid.isNotBlank()) {
+                    hubRepository.observePuzzleState(pairId).collectAsState(initial = PuzzleSessionState())
+                } else {
+                    remember { mutableStateOf(PuzzleSessionState()) }
+                })
+
                 LaunchedEffect(deepLinkRoomCode) {
                     if (!deepLinkRoomCode.isNullOrBlank() && activeRoomId == null) {
                         isLoading = true
-                        repository.joinRoom(deepLinkRoomCode, displayName.ifBlank { "Guest" })
+                        roomRepository.joinRoom(deepLinkRoomCode, displayName.ifBlank { "Guest" })
                             .onSuccess { activeRoomId = it.roomId }
                             .onFailure { homeError = it.message }
                         isLoading = false
@@ -90,10 +137,32 @@ class MainActivity : ComponentActivity() {
                 val roomId = activeRoomId
                 if (roomId == null) {
                     HomeScreen(
+                        coupleProfile = coupleProfile,
                         displayName = displayName,
                         onDisplayNameChange = { newName ->
                             displayName = newName
                             prefs.edit().putString("display_name", newName).apply()
+                            scope.launch {
+                                runCatching { hubRepository.syncMyProfile(newName, profileBio) }
+                            }
+                        },
+                        profileBio = profileBio,
+                        onProfileBioChange = { newBio ->
+                            profileBio = newBio
+                            prefs.edit().putString("profile_bio", newBio).apply()
+                            scope.launch {
+                                runCatching { hubRepository.syncMyProfile(displayName, newBio) }
+                            }
+                        },
+                        profilePhotoUri = profilePhotoUri,
+                        onProfilePhotoChange = { newUri ->
+                            profilePhotoUri = newUri
+                            prefs.edit().putString("profile_photo_uri", newUri).apply()
+                        },
+                        chatTheme = chatTheme,
+                        onChangeChatTheme = { newTheme ->
+                            chatTheme = newTheme
+                            prefs.edit().putString("chat_theme", newTheme.name).apply()
                         },
                         overlayPrefs = overlayPrefs,
                         onOverlayPrefsChange = { newPrefs ->
@@ -103,6 +172,49 @@ class MainActivity : ComponentActivity() {
                                 .putInt("overlay_duration", newPrefs.durationSeconds)
                                 .apply()
                         },
+                        directMessages = directMessages,
+                        onSendDirectMessage = { text ->
+                            scope.launch {
+                                hubRepository.sendDirectMessage(pairId, displayName.ifBlank { "Me" }, text)
+                            }
+                        },
+                        onSendDirectSticker = { art, label ->
+                            scope.launch {
+                                hubRepository.sendDirectMessage(
+                                    pairId = pairId,
+                                    senderName = displayName.ifBlank { "Me" },
+                                    text = art,
+                                    isSticker = true,
+                                    stickerTitle = label
+                                )
+                            }
+                        },
+                        onReactDirectMessage = { msgId, emoji ->
+                            scope.launch {
+                                hubRepository.reactToDirectMessage(pairId, msgId, emoji)
+                            }
+                        },
+                        vaultNotes = vaultNotes,
+                        onAddVaultNote = { title, body, dateLabel ->
+                            scope.launch {
+                                hubRepository.addVaultNote(pairId, displayName.ifBlank { "Me" }, title, body, dateLabel)
+                            }
+                        },
+                        watchHistory = watchHistory,
+                        puzzleState = puzzleState,
+                        onUpdatePuzzle = { nextPuzzle ->
+                            scope.launch {
+                                hubRepository.updatePuzzleState(pairId, nextPuzzle)
+                            }
+                        },
+                        onLinkPartnerCode = { code ->
+                            scope.launch {
+                                homeError = null
+                                hubRepository.linkWithPartnerCode(code, displayName)
+                                    .onSuccess { coupleProfile = it }
+                                    .onFailure { homeError = it.message }
+                            }
+                        },
                         isLoading = isLoading,
                         errorMessage = homeError,
                         onClearError = { homeError = null },
@@ -110,7 +222,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 isLoading = true
                                 homeError = null
-                                repository.createRoom(displayName.ifBlank { "Host" })
+                                roomRepository.createRoom(displayName.ifBlank { "Host" })
                                     .onSuccess { room ->
                                         ContextCompat.startForegroundService(
                                             this@MainActivity,
@@ -126,7 +238,7 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 isLoading = true
                                 homeError = null
-                                repository.joinRoom(codeInput, displayName.ifBlank { "Guest" })
+                                roomRepository.joinRoom(codeInput, displayName.ifBlank { "Guest" })
                                     .onSuccess { room -> activeRoomId = room.roomId }
                                     .onFailure { homeError = it.message ?: "Could not join room" }
                                 isLoading = false
@@ -141,6 +253,19 @@ class MainActivity : ComponentActivity() {
                         watchViewModel.initializeRoom(roomId, overlayPrefs)
                     }
 
+                    // Automatically record watched titles in Couple Watch History
+                    val currentTitle = uiState.room?.videoTitle.orEmpty()
+                    LaunchedEffect(currentTitle) {
+                        if (currentTitle.isNotBlank() && coupleProfile.uid.isNotBlank()) {
+                            hubRepository.recordWatchHistory(
+                                pairId = pairId,
+                                title = currentTitle,
+                                sourceType = uiState.room?.sourceType.orEmpty(),
+                                watchedWith = coupleProfile.partnerName.ifBlank { uiState.room?.guestName ?: "Partner" }
+                            )
+                        }
+                    }
+
                     val client = watchViewModel.webRtcClient
                     val videoTrack by (client?.activeVideoTrack?.collectAsState()
                         ?: remember { mutableStateOf(null) })
@@ -152,21 +277,29 @@ class MainActivity : ComponentActivity() {
                     WatchRoomScreen(
                         uiState = uiState,
                         displayName = effectiveSender,
+                        chatTheme = chatTheme,
+                        onChangeChatTheme = { newTheme ->
+                            chatTheme = newTheme
+                            prefs.edit().putString("chat_theme", newTheme.name).apply()
+                        },
                         activeVideoTrack = videoTrack,
                         connectionState = connState,
                         eglBaseContext = client?.eglBase?.eglBaseContext,
                         isInPipMode = inPip,
                         onSelectLocalVideo = { uri -> watchViewModel.selectLocalVideo(uri) },
                         onSelectOnlineUrl = { url -> watchViewModel.selectOnlineVideoUrl(url) },
+                        onStartReelsScreenShare = { data -> watchViewModel.startReelsScreenShare(data) },
                         onTogglePlayPause = { watchViewModel.togglePlayPause() },
                         onSeekTo = { pos -> watchViewModel.seekTo(pos) },
                         onStopPlayback = { watchViewModel.stopPlayback() },
                         onTransferLeadership = { toPartner -> watchViewModel.transferLeadership(toPartner) },
                         onSendHeartbeat = { watchViewModel.sendHeartbeat(effectiveSender) },
                         onSendFloatingEmoji = { emoji -> watchViewModel.sendFloatingEmoji(emoji, effectiveSender) },
+                        onSendSticker = { emoji, label -> watchViewModel.sendSticker(emoji, label, effectiveSender) },
                         onSetReplyingTo = { msg -> watchViewModel.setReplyingTo(msg) },
                         onReactToMessage = { msgId, emoji -> watchViewModel.reactToMessage(msgId, emoji) },
                         onSendMessage = { text -> watchViewModel.sendChatMessage(text, effectiveSender) },
+                        onDismissWelcome = { watchViewModel.dismissWelcomeBanner() },
                         onLeaveRoom = {
                             stopService(Intent(this@MainActivity, HostStreamForegroundService::class.java))
                             watchViewModel.leaveRoom {

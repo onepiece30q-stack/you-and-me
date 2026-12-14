@@ -1,0 +1,42 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+android:width="108dp"
+android:height="108dp"
+android:viewportWidth="108"
+android:viewportHeight="108">
+​<!-- Little Roof / HOME Emblem Above Heart -->
+<path
+android:fillColor="#FFD54F"
+android:pathData="M45,23L54,16L63,23L61,23L61,28L47,28L47,23Z" />
+<path
+android:fillColor="#111426"
+android:pathData="M52,24h4v4h-4z" />
+​<!-- Big Glowing Romantic Heart -->
+<path
+android:fillColor="#FF5E94"
+android:pathData="M54,64C54,64 33,50.5 33,37.8C33,31.6 37.8,26.8 43.8,26.8C47.4,26.8 50.8,28.6 54,31.5C57.2,28.6 60.6,26.8 64.2,26.8C70.2,26.8 75,31.6 75,37.8C75,50.5 54,64 54,64Z" />
+​<!-- Boy Back Silhouette (Left, Looking Up at Heart) -->
+<path
+android:fillColor="#0D101E"
+android:pathData="M44,57m-5.2,0a5.2,5.2 0,1 1,10.4 0a5.2,5.2 0,1 1,-10.4 0" />
+<path
+android:fillColor="#0D101E"
+android:pathData="M35,78C35,68 38.5,63.5 44,63.5C49.5,63.5 52.5,68 52.5,78Z" />
+​<!-- Girl Back Silhouette (Right, Leaning Close Looking at Heart) -->
+<path
+android:fillColor="#0D101E"
+android:pathData="M62,58m-4.8,0a4.8,4.8 0,1 1,9.6 0a4.8,4.8 0,1 1,-9.6 0" />
+<path
+android:fillColor="#0D101E"
+android:pathData="M58,62C56,66 56,72 57,76L67,76C68,72 68,66 66,62Z" />
+<path
+android:fillColor="#0D101E"
+android:pathData="M54,78C54,68.5 57,64 62,64C67,64 70.5,68.5 70.5,78Z" />
+​<!-- Stylized "you&me" Ribbon Accent Below -->
+<path
+android:fillColor="#FFB6CE"
+android:pathData="M34,82h40c1.5,0 2.5,1 2.5,2.5s-1,2.5 -2.5,2.5H34c-1.5,0 -2.5,-1 -2.5,-2.5S32.5,82 34,82z" />
+<path
+android:fillColor="#FF5E94"
+android:pathData="M54,82.5c0,0 -2.2,-1.5 -3.6,-1.5c-1.1,0 -1.9,0.8 -1.9,1.8c0,1.6 3.5,3.7 5.5,4.9c2,-1.2 5.5,-3.3 5.5,-4.9c0,-1 -0.8,-1.8 -1.9,-1.8C56.2,81 54,82.5 54,82.5z" />
+</vector>

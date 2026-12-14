@@ -1,6 +1,7 @@
 package com.youandme.app.ui
 
 import android.app.Application
+import android.content.Intent
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
@@ -25,6 +26,7 @@ data class WatchRoomUiState(
     val laughPulseTrigger: Long = 0L,
     val subtleMessageVibrateTrigger: Long = 0L,
     val replyingToMessage: ChatMessage? = null,
+    val welcomePartnerName: String? = null,
     val partnerDisconnectedBanner: Boolean = false,
     val errorMessage: String? = null,
     val roomEnded: Boolean = false
@@ -47,6 +49,7 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
     private var lastSeenMessageId: String? = null
     private var lastSeenVibeId: String? = null
     private var wasGuestOnline = false
+    private var welcomedGuestUid: String? = null
 
     fun initializeRoom(roomId: String, overlayPrefs: OverlayPreferences) {
         val uid = repository.currentUid() ?: return
@@ -60,7 +63,12 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                 val effectiveLeader = room.leaderUid.ifBlank { room.hostUid }
                 val canControl = (effectiveLeader == uid) || isHost
 
-                // Auto-pause when partner disconnects mid-movie
+                if (room.guestOnline && !room.guestUid.isNullOrBlank() && room.guestUid != welcomedGuestUid) {
+                    welcomedGuestUid = room.guestUid
+                    val partnerDisplayName = room.guestName?.ifBlank { "Your Partner" } ?: "Your Partner"
+                    triggerPartnerWelcome(partnerDisplayName)
+                }
+
                 if (isHost && wasGuestOnline && !room.guestOnline && _uiState.value.playbackState.isPlaying) {
                     webRtcClient?.pauseLocalStream()
                     syncPlaybackCommand(
@@ -80,7 +88,6 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                         isHost = isHost,
                         onLocalPlaybackProgress = { pos, dur, playing ->
                             if (isHost) {
-                                // Only report position progress; never overwrite explicit Play/Pause state
                                 val currentPlayState = _uiState.value.playbackState.isPlaying
                                 if (currentPlayState == playing) {
                                     syncPlaybackCommand(roomId, currentPlayState, pos, dur, "HEARTBEAT")
@@ -98,7 +105,7 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                         room = room,
                         isHost = isHost,
                         canControlPlayback = canControl,
-                        partnerDisconnectedBanner = room.guestUid != null && !room.guestOnline && !isHost.not(),
+                        partnerDisconnectedBanner = room.guestUid != null && !room.guestOnline,
                         roomEnded = !room.active
                     )
                 }
@@ -109,7 +116,9 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         playbackJob = viewModelScope.launch {
             repository.observePlaybackState(roomId).collect { remotePlayback ->
                 val state = _uiState.value
-                // If Host is streaming local file and the Partner Leader sends PLAY/PAUSE/SEEK, apply it to Host's streamer!
+                if (remotePlayback.updatedByUid == uid && remotePlayback.sequenceNumber < sequenceCounter) {
+                    return@collect
+                }
                 if (state.isHost && remotePlayback.updatedByUid != uid && remotePlayback.action != "HEARTBEAT") {
                     when (remotePlayback.action) {
                         "PLAY" -> webRtcClient?.playLocalStream()
@@ -131,7 +140,6 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                     newest.senderUid != uid
                 ) {
                     lastSeenMessageId = newest.id
-                    // Trigger a subtle vibration tick for incoming chat messages
                     if (!newest.isReaction) {
                         _uiState.update { it.copy(subtleMessageVibrateTrigger = System.currentTimeMillis()) }
                     }
@@ -163,6 +171,23 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                 }
             }
         }
+    }
+
+    private fun triggerPartnerWelcome(name: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    welcomePartnerName = name,
+                    heartbeatPulseTrigger = System.currentTimeMillis()
+                )
+            }
+            delay(4500L)
+            _uiState.update { it.copy(welcomePartnerName = null) }
+        }
+    }
+
+    fun dismissWelcomeBanner() {
+        _uiState.update { it.copy(welcomePartnerName = null) }
     }
 
     private fun triggerEmojiBurst(vibe: VibeEvent) {
@@ -207,6 +232,36 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         viewModelScope.launch {
             repository.sendVibe(roomId, senderName, "EMOJI_BURST", emoji)
             repository.sendMessage(roomId, senderName, emoji, isReaction = true)
+        }
+    }
+
+    fun sendSticker(stickerEmoji: String, stickerTitle: String, senderName: String) {
+        val roomId = _uiState.value.room?.roomId ?: return
+        viewModelScope.launch {
+            repository.sendVibe(roomId, senderName, "EMOJI_BURST", stickerEmoji)
+            repository.sendMessage(
+                roomId = roomId,
+                senderName = senderName,
+                text = stickerEmoji,
+                isReaction = false,
+                isSticker = true,
+                stickerTitle = stickerTitle
+            )
+        }
+    }
+
+    fun startReelsScreenShare(permissionData: Intent) {
+        val room = _uiState.value.room ?: return
+        if (!_uiState.value.isHost) return
+        webRtcClient?.startScreenShare(permissionData)
+        viewModelScope.launch {
+            repository.updateRoomMediaMetadata(
+                roomId = room.roomId,
+                sourceType = VideoSourceType.REELS_SCREEN_SHARE.name,
+                title = "Reels Together • Live Screen",
+                durationMs = 0L
+            )
+            syncPlaybackCommand(room.roomId, isPlaying = true, positionMs = 0L, durationMs = 0L, action = "PLAY")
         }
     }
 
@@ -295,6 +350,7 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         if (!state.canControlPlayback) return
 
         if (state.isHost) {
+            webRtcClient?.stopScreenShare()
             webRtcClient?.pauseLocalStream()
             webRtcClient?.seekLocalStream(0L)
         }
@@ -340,7 +396,7 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         val replyTarget = _uiState.value.replyingToMessage
         _uiState.update { it.copy(replyingToMessage = null) }
         viewModelScope.launch {
-            repository.sendMessage(roomId, senderName, text, isReaction, replyTarget)
+            repository.sendMessage(roomId, senderName, text, isReaction, replyTarget = replyTarget)
         }
     }
 

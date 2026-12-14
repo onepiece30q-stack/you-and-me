@@ -6,7 +6,10 @@
 <uses-permission android:name="android.permission.VIBRATE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
 <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+<uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
+<uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 ​<uses-permission android:name="android.permission.READ_MEDIA_VIDEO" />
+<uses-permission android:name="android.permission.READ_MEDIA_IMAGES" />
 <uses-permission
 android:name="android.permission.READ_EXTERNAL_STORAGE"
 android:maxSdkVersion="32" />
@@ -14,6 +17,7 @@ android:maxSdkVersion="32" />
 android:name=".YouAndMeApp"
 android:allowBackup="false"
 android:icon="@mipmap/ic_launcher"
+android:roundIcon="@mipmap/ic_launcher_round"
 android:label="you&amp;me"
 android:supportsRtl="true"
 android:theme="@style/Theme.YouAndMe">
@@ -48,6 +52,6 @@ android:scheme="https" />
 ​<service
 android:name=".streaming.HostStreamForegroundService"
 android:exported="false"
-android:foregroundServiceType="mediaPlayback" />
+android:foregroundServiceType="mediaPlayback|mediaProjection" />
 </application>
 </manifest>

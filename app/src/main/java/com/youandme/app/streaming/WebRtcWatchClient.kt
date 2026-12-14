@@ -1,8 +1,14 @@
 package com.youandme.app.streaming
 
 import android.content.Context
+import android.content.Intent
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
+import android.media.projection.MediaProjection
 import android.net.Uri
+import android.os.Build
 import com.youandme.app.BuildConfig
 import com.youandme.app.model.ConnectionState
 import kotlinx.coroutines.CoroutineScope
@@ -14,6 +20,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import org.webrtc.*
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.nio.ByteBuffer
 
 class WebRtcWatchClient(
     private val context: Context,
@@ -30,9 +37,12 @@ class WebRtcWatchClient(
     private var peerConnection: PeerConnection? = null
     private var surfaceTextureHelper: SurfaceTextureHelper? = null
     private var localVideoSource: VideoSource? = null
-    private var localAudioSource: AudioSource? = null
     private var localStreamer: LocalVideoFrameStreamer? = null
+    private var screenCapturer: ScreenCapturerAndroid? = null
     private var audioDeviceModule: JavaAudioDeviceModule? = null
+
+    private var audioDataChannel: DataChannel? = null
+    private var partnerAudioTrack: AudioTrack? = null
 
     private val _connectionState = MutableStateFlow(ConnectionState.IDLE)
     val connectionState: StateFlow<ConnectionState> = _connectionState.asStateFlow()
@@ -46,6 +56,9 @@ class WebRtcWatchClient(
     init {
         configureMediaAudioRouting()
         initFactory()
+        if (!isHost) {
+            initPartnerAudioPlayer()
+        }
     }
 
     private fun configureMediaAudioRouting() {
@@ -53,6 +66,38 @@ class WebRtcWatchClient(
             val audioManager = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
             audioManager.mode = AudioManager.MODE_NORMAL
             audioManager.isSpeakerphoneOn = true
+        }
+    }
+
+    private fun initPartnerAudioPlayer() {
+        runCatching {
+            val sampleRate = 24000
+            val minBuf = AudioTrack.getMinBufferSize(
+                sampleRate,
+                AudioFormat.CHANNEL_OUT_MONO,
+                AudioFormat.ENCODING_PCM_16BIT
+            ).coerceAtLeast(3840)
+
+            partnerAudioTrack = AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                        .build()
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(sampleRate)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build()
+                )
+                .setBufferSizeInBytes(minBuf * 2)
+                .setTransferMode(AudioTrack.MODE_STREAM)
+                .build().apply {
+                    setVolume(AudioTrack.getMaxVolume())
+                    play()
+                }
         }
     }
 
@@ -71,11 +116,6 @@ class WebRtcWatchClient(
         val decoderFactory = DefaultVideoDecoderFactory(eglBase.eglBaseContext)
 
         audioDeviceModule = JavaAudioDeviceModule.builder(context.applicationContext)
-            .setSampleRate(48000)
-            .setUseStereoInput(true)
-            .setUseStereoOutput(true)
-            .setUseHardwareAcousticEchoCanceler(false)
-            .setUseHardwareNoiseSuppressor(false)
             .createAudioDeviceModule()
 
         peerConnectionFactory = PeerConnectionFactory.builder()
@@ -141,18 +181,31 @@ class WebRtcWatchClient(
 
             override fun onTrack(transceiver: RtpTransceiver) {
                 val track = transceiver.receiver.track()
-                if (!isHost) {
-                    when (track) {
-                        is VideoTrack -> {
-                            track.setEnabled(true)
-                            _activeVideoTrack.value = track
+                if (!isHost && track is VideoTrack) {
+                    track.setEnabled(true)
+                    _activeVideoTrack.value = track
+                }
+            }
+
+            override fun onDataChannel(dc: DataChannel) {
+                if (dc.label() == "audio_stream") {
+                    audioDataChannel = dc
+                    dc.registerObserver(object : DataChannel.Observer {
+                        override fun onBufferedAmountChange(prev: Long) {}
+                        override fun onStateChange() {}
+                        override fun onMessage(buffer: DataChannel.Buffer) {
+                            if (!isHost && buffer.binary) {
+                                val data = ByteArray(buffer.data.remaining())
+                                buffer.data.get(data)
+                                runCatching {
+                                    if (partnerAudioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
+                                        partnerAudioTrack?.play()
+                                    }
+                                    partnerAudioTrack?.write(data, 0, data.size)
+                                }
+                            }
                         }
-                        is AudioTrack -> {
-                            track.setEnabled(true)
-                            track.setVolume(10.0)
-                            configureMediaAudioRouting()
-                        }
-                    }
+                    })
                 }
             }
 
@@ -162,7 +215,6 @@ class WebRtcWatchClient(
             override fun onIceCandidatesRemoved(p0: Array<out IceCandidate>?) {}
             override fun onAddStream(p0: MediaStream?) {}
             override fun onRemoveStream(p0: MediaStream?) {}
-            override fun onDataChannel(p0: DataChannel?) {}
             override fun onRenegotiationNeeded() {
                 if (isHost) createAndSendOffer()
             }
@@ -186,26 +238,57 @@ class WebRtcWatchClient(
         peerConnection?.addTrack(videoTrack, listOf("youandme_stream"))
         boostSenderVideoQuality()
 
-        val audioConstraints = MediaConstraints().apply {
-            mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "false"))
-            mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
-            mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "false"))
-            mandatory.add(MediaConstraints.KeyValuePair("googHighpassFilter", "false"))
+        // Dedicated ultra-low-latency DataChannel for Movie/Reel PCM Audio -> Partner
+        val dcInit = DataChannel.Init().apply {
+            ordered = false
+            maxRetransmits = 0
         }
-        localAudioSource = factory.createAudioSource(audioConstraints)
-        val audioTrack = factory.createAudioTrack("youandme_audio", localAudioSource).apply {
-            setEnabled(true)
-            setVolume(10.0)
-        }
-        peerConnection?.addTrack(audioTrack, listOf("youandme_stream"))
+        audioDataChannel = peerConnection?.createDataChannel("audio_stream", dcInit)
 
         localStreamer = LocalVideoFrameStreamer(
             context = context,
             surfaceTextureHelper = surfaceTextureHelper!!,
             capturerObserver = localVideoSource!!.capturerObserver,
+            onAudioPacketReady = { pcmBytes ->
+                val dc = audioDataChannel
+                if (dc != null && dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() < 65536L) {
+                    dc.send(DataChannel.Buffer(ByteBuffer.wrap(pcmBytes), true))
+                }
+            },
             onPositionUpdated = onLocalPlaybackProgress,
             onError = onStreamError
         )
+    }
+
+    fun startScreenShare(permissionResultData: Intent) {
+        if (!isHost) return
+        stopScreenShare()
+        localStreamer?.stop()
+
+        val source = localVideoSource ?: return
+        val helper = surfaceTextureHelper ?: return
+
+        screenCapturer = ScreenCapturerAndroid(
+            permissionResultData,
+            object : MediaProjection.Callback() {
+                override fun onStop() {
+                    stopScreenShare()
+                }
+            }
+        ).apply {
+            initialize(helper, context, source.capturerObserver)
+            startCapture(720, 1280, 30)
+        }
+        boostSenderVideoQuality()
+        createAndSendOffer()
+    }
+
+    fun stopScreenShare() {
+        runCatching {
+            screenCapturer?.stopCapture()
+            screenCapturer?.dispose()
+            screenCapturer = null
+        }
     }
 
     private fun boostSenderVideoQuality() {
@@ -225,19 +308,16 @@ class WebRtcWatchClient(
 
     private fun injectHighBitrateSdp(sdp: String): String {
         return sdp.lines().joinToString("\r\n") { line ->
-            when {
-                line.startsWith("a=fmtp:") && line.contains("111") -> {
-                    "$line;stereo=1;sprop-stereo=1;maxaveragebitrate=128000"
-                }
-                line.startsWith("a=fmtp:") -> {
-                    "$line;x-google-start-bitrate=3000;x-google-min-bitrate=2500;x-google-max-bitrate=6000"
-                }
-                else -> line
+            if (line.startsWith("a=fmtp:")) {
+                "$line;x-google-start-bitrate=3000;x-google-min-bitrate=2500;x-google-max-bitrate=6000"
+            } else {
+                line
             }
         }
     }
 
     fun startLocalFileStream(uri: Uri): LocalVideoMetadata? {
+        stopScreenShare()
         val streamer = localStreamer ?: return null
         val meta = streamer.inspectVideo(uri)
         streamer.startStreaming(uri, startPlaying = true)
@@ -341,12 +421,15 @@ class WebRtcWatchClient(
     }
 
     fun release() {
+        stopScreenShare()
         localStreamer?.stop()
         runCatching {
+            partnerAudioTrack?.stop()
+            partnerAudioTrack?.release()
+            audioDataChannel?.close()
             peerConnection?.close()
             peerConnection?.dispose()
             localVideoSource?.dispose()
-            localAudioSource?.dispose()
             surfaceTextureHelper?.dispose()
             audioDeviceModule?.release()
             peerConnectionFactory?.dispose()

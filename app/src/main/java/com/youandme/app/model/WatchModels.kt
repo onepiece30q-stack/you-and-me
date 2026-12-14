@@ -2,7 +2,8 @@ package com.youandme.app.model
 
 enum class VideoSourceType {
     LOCAL_STREAM,
-    ONLINE_URL
+    ONLINE_URL,
+    REELS_SCREEN_SHARE
 }
 
 enum class ConnectionState {
@@ -14,11 +15,58 @@ enum class ConnectionState {
     ERROR
 }
 
+enum class ChatThemeStyle(val displayName: String) {
+    MIDNIGHT_ROMANCE("Midnight Pink"),
+    ROSE_VELVET("Rose Velvet"),
+    STARLIGHT_LAVENDER("Starlight Purple"),
+    SUNSET_GOLD("Sunset Gold")
+}
+
+data class CoupleProfile(
+    val uid: String = "",
+    val name: String = "",
+    val bio: String = "",
+    val linkCode: String = "",
+    val partnerUid: String = "",
+    val partnerName: String = "",
+    val couplePairId: String = "",
+    val online: Boolean = true,
+    val lastSeen: Long = 0L
+)
+
+data class VaultNote(
+    val id: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val title: String = "",
+    val body: String = "",
+    val dateLabel: String = "",
+    val timestamp: Long = 0L
+)
+
+data class WatchHistoryItem(
+    val id: String = "",
+    val title: String = "",
+    val sourceType: String = "",
+    val watchedWith: String = "",
+    val timestamp: Long = 0L
+)
+
+data class PuzzleSessionState(
+    val imagePresetIndex: Int = 0,
+    val customImageBase64: String = "",
+    val gridSize: Int = 3,
+    val solvedIndices: List<Int> = emptyList(),
+    val selectedPieceIndex: Int = -1,
+    val lastMovedBy: String = "",
+    val updatedAt: Long = 0L
+)
+
 data class RoomData(
     val roomId: String = "",
     val hostUid: String = "",
     val hostName: String = "Host",
-    val leaderUid: String = "", // Who currently controls Play/Pause/Seek
+    val leaderUid: String = "",
     val guestUid: String? = null,
     val guestName: String? = null,
     val hostOnline: Boolean = true,
@@ -40,7 +88,7 @@ data class PlaybackSyncState(
     val sequenceNumber: Long = 0L,
     val updatedAtServerMs: Long = 0L,
     val updatedByUid: String = "",
-    val action: String = "PAUSE" // PLAY, PAUSE, SEEK, STOP, HEARTBEAT
+    val action: String = "PAUSE"
 )
 
 data class ChatMessage(
@@ -50,17 +98,20 @@ data class ChatMessage(
     val text: String = "",
     val timestamp: Long = 0L,
     val isReaction: Boolean = false,
+    val isSticker: Boolean = false,
+    val stickerTitle: String = "",
+    val stickerPack: String = "BUBU_DUDU",
     val replyToId: String = "",
     val replyToSender: String = "",
     val replyToText: String = "",
-    val reactions: Map<String, String> = emptyMap() // uid -> emoji
+    val reactions: Map<String, String> = emptyMap()
 )
 
 data class VibeEvent(
     val id: String = "",
     val senderUid: String = "",
     val senderName: String = "",
-    val type: String = "HEARTBEAT", // HEARTBEAT or EMOJI_BURST
+    val type: String = "HEARTBEAT",
     val emoji: String = "💓",
     val timestamp: Long = 0L
 )
