@@ -32,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -57,6 +58,7 @@ import java.util.*
 @Composable
 fun HomeScreen(
     coupleProfile: CoupleProfile,
+    partnerLiveProfile: CoupleProfile? = null,
     displayName: String,
     onDisplayNameChange: (String) -> Unit,
     profileBio: String,
@@ -69,6 +71,10 @@ fun HomeScreen(
     onChangeChatWallpaper: (String?) -> Unit,
     overlayPrefs: OverlayPreferences,
     onOverlayPrefsChange: (OverlayPreferences) -> Unit,
+    appLockEnabled: Boolean = false,
+    onAppLockChange: (Boolean, String) -> Unit = { _, _ -> },
+    screenshotShieldEnabled: Boolean = true,
+    onScreenshotShieldChange: (Boolean) -> Unit = {},
     directMessages: List<ChatMessage>,
     onSendDirectMessage: (String) -> Unit,
     onSendDirectSticker: (String, String, String) -> Unit,
@@ -96,6 +102,22 @@ fun HomeScreen(
     var showSettingsSheet by remember { mutableStateOf(false) }
     var roomCodeInput by remember { mutableStateOf("") }
     var fireworksTrigger by remember { mutableLongStateOf(0L) }
+
+    val partnerAvatarBitmap = remember(coupleProfile.partnerPhotoBase64, partnerLiveProfile?.photoBase64) {
+        val rawB64 = partnerLiveProfile?.photoBase64?.ifBlank { null }
+            ?: coupleProfile.partnerPhotoBase64.ifBlank { null }
+        decodeBase64Image(rawB64)
+    }
+
+    val myAvatarBitmap = remember(coupleProfile.photoBase64) {
+        decodeBase64Image(coupleProfile.photoBase64.ifBlank { null })
+    }
+
+    val isPartnerOnline = partnerLiveProfile?.online ?: false
+    val resolvedPartnerName = partnerLiveProfile?.name?.ifBlank { null }
+        ?: coupleProfile.partnerName.ifBlank { "" }
+    val resolvedPartnerBio = partnerLiveProfile?.bio?.ifBlank { null }
+        ?: coupleProfile.partnerBio.ifBlank { "" }
 
     val photoPickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -126,25 +148,46 @@ fun HomeScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable {
+                                if (resolvedPartnerName.isNotBlank()) selectedTab = 1 else selectedTab = 4
+                            }
+                    ) {
                         Box(
                             modifier = Modifier
-                                .size(38.dp)
+                                .size(42.dp)
                                 .clip(CircleShape)
                                 .background(
                                     Brush.linearGradient(
                                         if (specialDate.is26thOfMonth) listOf(AnniversaryGold, AnniversaryRose)
                                         else listOf(AccentPink, Color(0xFF9333EA))
                                     )
+                                )
+                                .border(
+                                    width = 2.dp,
+                                    color = if (isPartnerOnline) StatusGreen else AccentPink,
+                                    shape = CircleShape
                                 ),
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Favorite,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
+                            if (partnerAvatarBitmap != null) {
+                                Image(
+                                    bitmap = partnerAvatarBitmap,
+                                    contentDescription = "Partner Avatar",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Rounded.Favorite,
+                                    contentDescription = null,
+                                    tint = Color.White,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
                         }
                         Spacer(modifier = Modifier.width(10.dp))
                         Column {
@@ -155,13 +198,14 @@ fun HomeScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (coupleProfile.partnerName.isNotBlank()) {
-                                    "Linked with ${coupleProfile.partnerName} 💕"
+                                text = if (resolvedPartnerName.isNotBlank()) {
+                                    val statusDot = if (isPartnerOnline) "🟢 Online" else "💕 Linked"
+                                    "$resolvedPartnerName • $statusDot"
                                 } else {
-                                    "Our Private World ✨"
+                                    "Tap Profile to Link Partner ✨"
                                 },
                                 fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
+                                color = if (isPartnerOnline) StatusGreen else MaterialTheme.colorScheme.primary
                             )
                         }
                     }
@@ -173,7 +217,7 @@ fun HomeScreen(
                             .clip(CircleShape)
                             .background(MaterialTheme.colorScheme.surface)
                     ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = TextPrimary)
+                        Icon(Icons.Rounded.Shield, contentDescription = "Privacy & Settings", tint = AccentPink)
                     }
                 }
 
@@ -263,29 +307,86 @@ fun HomeScreen(
 
                 1 -> {
                     var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
-                    ChatPanel(
-                        messages = directMessages,
-                        currentUid = coupleProfile.uid,
-                        chatTheme = chatTheme,
-                        onChangeChatTheme = onChangeChatTheme,
-                        chatWallpaperUri = chatWallpaperUri,
-                        onChangeChatWallpaper = onChangeChatWallpaper,
-                        replyingTo = replyingTo,
-                        onSetReplyingTo = { replyingTo = it },
-                        onReactToMessage = onReactDirectMessage,
-                        onSendMessage = { text ->
-                            onSendDirectMessage(text)
-                            replyingTo = null
-                        },
-                        onSendSticker = onSendDirectSticker,
-                        onTrigger2608Fireworks = { fireworksTrigger = System.currentTimeMillis() },
-                        titleOverride = if (coupleProfile.partnerName.isNotBlank()) {
-                            "Chat with ${coupleProfile.partnerName} ❤️"
-                        } else {
-                            "Couple Private Chat 💬"
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
+                    Column(modifier = Modifier.fillMaxSize()) {
+                        if (resolvedPartnerName.isNotBlank()) {
+                            Surface(
+                                color = NavySurfaceElevated,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(38.dp)
+                                            .clip(CircleShape)
+                                            .background(AccentPink.copy(alpha = 0.2f))
+                                            .border(
+                                                1.5.dp,
+                                                if (isPartnerOnline) StatusGreen else AccentPink,
+                                                CircleShape
+                                            ),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        if (partnerAvatarBitmap != null) {
+                                            Image(
+                                                bitmap = partnerAvatarBitmap,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Text(
+                                                text = resolvedPartnerName.take(1).uppercase(),
+                                                color = AccentPink,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "$resolvedPartnerName ❤️",
+                                            color = Color.White,
+                                            fontWeight = FontWeight.Bold,
+                                            fontSize = 14.sp
+                                        )
+                                        Text(
+                                            text = if (isPartnerOnline) "Online now • End-to-End Couple Space 🔒"
+                                            else resolvedPartnerBio.ifBlank { "Private couple chat 🔒" },
+                                            color = if (isPartnerOnline) StatusGreen else TextSecondary,
+                                            fontSize = 11.sp
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        ChatPanel(
+                            messages = directMessages,
+                            currentUid = coupleProfile.uid,
+                            chatTheme = chatTheme,
+                            onChangeChatTheme = onChangeChatTheme,
+                            chatWallpaperUri = chatWallpaperUri,
+                            onChangeChatWallpaper = onChangeChatWallpaper,
+                            replyingTo = replyingTo,
+                            onSetReplyingTo = { replyingTo = it },
+                            onReactToMessage = onReactDirectMessage,
+                            onSendMessage = { text ->
+                                onSendDirectMessage(text)
+                                replyingTo = null
+                            },
+                            onSendSticker = onSendDirectSticker,
+                            onTrigger2608Fireworks = { fireworksTrigger = System.currentTimeMillis() },
+                            titleOverride = if (resolvedPartnerName.isNotBlank()) {
+                                "Chat with $resolvedPartnerName ❤️"
+                            } else {
+                                "Couple Private Chat 💬"
+                            },
+                            modifier = Modifier.weight(1f).fillMaxWidth()
+                        )
+                    }
                 }
 
                 2 -> CinemaAndHistoryTab(
@@ -303,12 +404,17 @@ fun HomeScreen(
                 3 -> TangglePuzzleScreen(
                     puzzleState = puzzleState,
                     myName = displayName.ifBlank { "Me" },
-                    partnerName = coupleProfile.partnerName,
+                    partnerName = resolvedPartnerName,
                     onUpdatePuzzle = onUpdatePuzzle
                 )
 
                 4 -> ProfileAndPartnerTab(
                     coupleProfile = coupleProfile,
+                    resolvedPartnerName = resolvedPartnerName,
+                    resolvedPartnerBio = resolvedPartnerBio,
+                    partnerAvatarBitmap = partnerAvatarBitmap,
+                    myAvatarBitmap = myAvatarBitmap,
+                    isPartnerOnline = isPartnerOnline,
                     displayName = displayName,
                     onDisplayNameChange = onDisplayNameChange,
                     profileBio = profileBio,
@@ -319,6 +425,7 @@ fun HomeScreen(
                         clipboard.setText(AnnotatedString(coupleProfile.linkCode))
                     },
                     onLinkPartnerCode = onLinkPartnerCode,
+                    onOpenPartnerChat = { selectedTab = 1 },
                     errorMessage = errorMessage
                 )
             }
@@ -373,6 +480,7 @@ fun HomeScreen(
     }
 
     if (showSettingsSheet) {
+        var newPinInput by remember { mutableStateOf("") }
         ModalBottomSheet(
             onDismissRequest = { showSettingsSheet = false },
             containerColor = NavySurface
@@ -380,17 +488,78 @@ fun HomeScreen(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
+                    .padding(horizontal = 24.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                Text("Floating Overlay Settings", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(16.dp))
+                Text("Privacy & Security Shield 🔒", style = MaterialTheme.typography.titleMedium, color = AccentPink)
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Column(modifier = Modifier.weight(1f)) {
-                        Text("Floating Chat Messages", style = MaterialTheme.typography.bodyLarge)
+                        Text("Block Screenshots & Screen Recording", style = MaterialTheme.typography.bodyLarge)
+                        Text("Keeps your private chat, photos & vault invisible in Recents/Screenshots", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(
+                        checked = screenshotShieldEnabled,
+                        onCheckedChange = { onScreenshotShieldChange(it) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = AccentPink)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("App Startup PIN Lock", style = MaterialTheme.typography.bodyLarge)
+                        Text("Require 4-digit PIN every time you open you&me (Default: 2608)", style = MaterialTheme.typography.bodyMedium)
+                    }
+                    Switch(
+                        checked = appLockEnabled,
+                        onCheckedChange = { onAppLockChange(it, newPinInput) },
+                        colors = SwitchDefaults.colors(checkedTrackColor = AccentPink)
+                    )
+                }
+
+                if (appLockEnabled) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = newPinInput,
+                            onValueChange = { if (it.length <= 4) newPinInput = it },
+                            label = { Text("Change 4-Digit PIN") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Button(
+                            onClick = {
+                                if (newPinInput.length == 4) {
+                                    onAppLockChange(true, newPinInput)
+                                    newPinInput = ""
+                                }
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPink)
+                        ) {
+                            Text("Save PIN", color = NavyBackground, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+
+                HorizontalDivider(color = NavySurfaceElevated)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Floating Chat Overlay", style = MaterialTheme.typography.bodyLarge)
                         Text("Show incoming messages during Fullscreen & Reels Share", style = MaterialTheme.typography.bodyMedium)
                     }
                     Switch(
@@ -399,7 +568,7 @@ fun HomeScreen(
                         colors = SwitchDefaults.colors(checkedTrackColor = AccentPink)
                     )
                 }
-                Spacer(modifier = Modifier.height(24.dp))
+                Spacer(modifier = Modifier.height(16.dp))
             }
         }
     }
@@ -416,7 +585,7 @@ private fun SecretCoupleVaultTab(
     var isUnlocked by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
-    var vaultSubTab by remember { mutableIntStateOf(0) } // 0 = Photos & Videos, 1 = Love Notes
+    var vaultSubTab by remember { mutableIntStateOf(0) }
     var showAddNoteDialog by remember { mutableStateOf(false) }
     var selectedMediaPreview by remember { mutableStateOf<VaultMediaItem?>(null) }
     var vaultUploadMessage by remember { mutableStateOf<String?>(null) }
@@ -555,7 +724,6 @@ private fun SecretCoupleVaultTab(
 
             Spacer(modifier = Modifier.height(10.dp))
 
-            // Sub-tabs: Photos & Videos vs Love Notes
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
                     selected = vaultSubTab == 0,
@@ -736,7 +904,6 @@ private fun SecretCoupleVaultTab(
             }
         }
 
-        // Fullscreen Viewer for Vault Photo or Video
         val previewItem = selectedMediaPreview
         if (previewItem != null) {
             AlertDialog(
@@ -746,10 +913,7 @@ private fun SecretCoupleVaultTab(
                 text = {
                     if (previewItem.mediaType == "PHOTO") {
                         val fullBitmap = remember(previewItem.id) {
-                            runCatching {
-                                val bytes = Base64.decode(previewItem.base64Data, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            }.getOrNull()
+                            decodeBase64Image(previewItem.base64Data)
                         }
                         if (fullBitmap != null) {
                             Image(
@@ -973,6 +1137,11 @@ private fun CinemaAndHistoryTab(
 @Composable
 private fun ProfileAndPartnerTab(
     coupleProfile: CoupleProfile,
+    resolvedPartnerName: String,
+    resolvedPartnerBio: String,
+    partnerAvatarBitmap: ImageBitmap?,
+    myAvatarBitmap: ImageBitmap?,
+    isPartnerOnline: Boolean,
     displayName: String,
     onDisplayNameChange: (String) -> Unit,
     profileBio: String,
@@ -981,6 +1150,7 @@ private fun ProfileAndPartnerTab(
     onPickPhoto: () -> Unit,
     onCopyMyCode: () -> Unit,
     onLinkPartnerCode: (String) -> Unit,
+    onOpenPartnerChat: () -> Unit,
     errorMessage: String?
 ) {
     var partnerCodeInput by remember { mutableStateOf("") }
@@ -993,6 +1163,82 @@ private fun ProfileAndPartnerTab(
         verticalArrangement = Arrangement.spacedBy(14.dp),
         contentPadding = PaddingValues(vertical = 10.dp)
     ) {
+        if (resolvedPartnerName.isNotBlank()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.5.dp, AccentPink, RoundedCornerShape(22.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text("Your Linked Partner 💕", fontSize = 13.sp, color = SecondaryPink, fontWeight = FontWeight.Bold)
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Box(
+                            modifier = Modifier
+                                .size(96.dp)
+                                .clip(CircleShape)
+                                .background(NavySurfaceElevated)
+                                .border(3.dp, if (isPartnerOnline) StatusGreen else AccentPink, CircleShape),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            if (partnerAvatarBitmap != null) {
+                                Image(
+                                    bitmap = partnerAvatarBitmap,
+                                    contentDescription = "Partner Profile Photo",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            } else {
+                                Text(
+                                    text = resolvedPartnerName.take(1).uppercase(),
+                                    fontSize = 36.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = AccentPink
+                                )
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(10.dp))
+                        Text(
+                            text = resolvedPartnerName,
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Text(
+                            text = if (isPartnerOnline) "🟢 Online Now" else "Offline",
+                            fontSize = 12.sp,
+                            color = if (isPartnerOnline) StatusGreen else TextSecondary
+                        )
+                        if (resolvedPartnerBio.isNotBlank()) {
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = "\"$resolvedPartnerBio\"",
+                                fontSize = 13.sp,
+                                color = SecondaryPink,
+                                textAlign = TextAlign.Center
+                            )
+                        }
+                        Spacer(modifier = Modifier.height(14.dp))
+                        Button(
+                            onClick = onOpenPartnerChat,
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Message $resolvedPartnerName ❤️", color = NavyBackground, fontWeight = FontWeight.Bold)
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Surface(
                 shape = RoundedCornerShape(22.dp),
@@ -1003,9 +1249,11 @@ private fun ProfileAndPartnerTab(
                     modifier = Modifier.padding(18.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
+                    Text("My Profile", fontSize = 14.sp, color = TextSecondary, fontWeight = FontWeight.SemiBold)
+                    Spacer(modifier = Modifier.height(10.dp))
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
+                            .size(88.dp)
                             .clip(CircleShape)
                             .background(NavySurfaceElevated)
                             .border(2.dp, AccentPink, CircleShape)
@@ -1019,10 +1267,17 @@ private fun ProfileAndPartnerTab(
                                 contentScale = ContentScale.Crop,
                                 modifier = Modifier.fillMaxSize()
                             )
+                        } else if (myAvatarBitmap != null) {
+                            Image(
+                                bitmap = myAvatarBitmap,
+                                contentDescription = "My Profile Photo",
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
                         } else {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                 Icon(Icons.Rounded.AddAPhoto, contentDescription = null, tint = AccentPink)
-                                Text("Photo", fontSize = 10.sp, color = SecondaryPink)
+                                Text("Add DP", fontSize = 10.sp, color = SecondaryPink)
                             }
                         }
                     }
@@ -1061,30 +1316,8 @@ private fun ProfileAndPartnerTab(
                     .border(1.dp, AccentPink.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
             ) {
                 Column(modifier = Modifier.padding(18.dp)) {
-                    Text("Add / Link Partner ❤️", style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
+                    Text("Partner Pairing Code ❤️", style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
                     Spacer(modifier = Modifier.height(6.dp))
-
-                    if (coupleProfile.partnerName.isNotBlank()) {
-                        Surface(
-                            color = StatusGreen.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Rounded.Favorite, contentDescription = null, tint = StatusGreen)
-                                Spacer(modifier = Modifier.width(10.dp))
-                                Text(
-                                    text = "Connected with ${coupleProfile.partnerName} 💕",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
 
                     Text("Your Personal Couple Code:", fontSize = 12.sp, color = TextSecondary)
                     Spacer(modifier = Modifier.height(6.dp))
@@ -1102,7 +1335,7 @@ private fun ProfileAndPartnerTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = coupleProfile.linkCode.ifBlank { "Loading..." },
+                            text = coupleProfile.linkCode.ifBlank { "Generating..." },
                             fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = 3.sp,
@@ -1147,4 +1380,12 @@ private fun ProfileAndPartnerTab(
             }
         }
     }
+}
+
+private fun decodeBase64Image(base64Str: String?): ImageBitmap? {
+    if (base64Str.isNullOrBlank()) return null
+    return runCatching {
+        val bytes = Base64.decode(base64Str, Base64.DEFAULT)
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+    }.getOrNull()
 }
