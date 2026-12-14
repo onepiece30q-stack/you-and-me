@@ -14,6 +14,8 @@ import com.youandme.app.model.ConnectionState
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -167,6 +169,10 @@ class WebRtcWatchClient(
                     }
                     PeerConnection.IceConnectionState.DISCONNECTED -> {
                         _connectionState.value = ConnectionState.RECONNECTING
+                        if (isHost) scope.launch {
+                            delay(4000)
+                            if (_connectionState.value == ConnectionState.RECONNECTING) restartIce()
+                        }
                     }
                     PeerConnection.IceConnectionState.FAILED -> {
                         _connectionState.value = ConnectionState.ERROR
@@ -421,6 +427,7 @@ class WebRtcWatchClient(
     }
 
     fun release() {
+        scope.cancel()
         stopScreenShare()
         localStreamer?.stop()
         runCatching {
