@@ -51,7 +51,6 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
 
         val prefs = getSharedPreferences("youandme_prefs", Context.MODE_PRIVATE)
-        val deepLinkRoomCode = intent?.data?.lastPathSegment
 
         setContent {
             YouAndMeTheme {
@@ -228,6 +227,9 @@ class MainActivity : ComponentActivity() {
                                         activeRoomId = room.roomId
                                     }
                                     .onFailure { homeError = it.message ?: "Failed to create room" }
+                                isLoading = false
+                            }
+                        },
                         onJoinRoom = { codeInput ->
                             scope.launch {
                                 isLoading = true
@@ -235,6 +237,9 @@ class MainActivity : ComponentActivity() {
                                 roomRepository.joinRoom(codeInput, displayName.ifBlank { "Guest" })
                                     .onSuccess { room -> activeRoomId = room.roomId }
                                     .onFailure { homeError = it.message ?: "Could not join room" }
+                                isLoading = false
+                            }
+                        }
                     )
                 } else {
                     val watchViewModel: WatchRoomViewModel = viewModel()
@@ -244,7 +249,6 @@ class MainActivity : ComponentActivity() {
                         watchViewModel.initializeRoom(roomId, overlayPrefs)
                     }
 
-                    // Automatically record watched titles in Couple Watch History
                     val currentTitle = uiState.room?.videoTitle.orEmpty()
                     LaunchedEffect(currentTitle) {
                         if (currentTitle.isNotBlank() && coupleProfile.uid.isNotBlank()) {
