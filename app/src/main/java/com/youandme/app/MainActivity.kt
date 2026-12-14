@@ -4,13 +4,36 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.util.Base64
 import android.util.Rational
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.youandme.app.data.CoupleHubRepository
@@ -20,8 +43,15 @@ import com.youandme.app.streaming.HostStreamForegroundService
 import com.youandme.app.ui.WatchRoomViewModel
 import com.youandme.app.ui.screens.HomeScreen
 import com.youandme.app.ui.screens.WatchRoomScreen
+import com.youandme.app.ui.theme.AccentPink
+import com.youandme.app.ui.theme.NavyBackground
+import com.youandme.app.ui.theme.StatusRed
+import com.youandme.app.ui.theme.TextSecondary
 import com.youandme.app.ui.theme.YouAndMeTheme
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
 
 class MainActivity : ComponentActivity() {
 
@@ -39,10 +69,12 @@ class MainActivity : ComponentActivity() {
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (isCurrentlyInWatchRoom && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            val params = PictureInPictureParams.Builder()
-                .setAspectRatio(Rational(16, 9))
-                .build()
-            enterPictureInPictureMode(params)
+            runCatching {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            }
         }
     }
 
@@ -86,7 +118,33 @@ class MainActivity : ComponentActivity() {
                     )
                 }
 
+                // Privacy & Security Settings
+                var appLockEnabled by remember {
+                    mutableStateOf(prefs.getBoolean("app_lock_enabled", false))
+                }
+                var appLockPin by remember {
+                    mutableStateOf(prefs.getString("app_lock_pin", "2608") ?: "2608")
+                }
+                var isAppUnlocked by remember {
+                    mutableStateOf(!prefs.getBoolean("app_lock_enabled", false))
+                }
+                var screenshotShieldEnabled by remember {
+                    mutableStateOf(prefs.getBoolean("screenshot_shield_enabled", true))
+                }
+
+                LaunchedEffect(screenshotShieldEnabled) {
+                    if (screenshotShieldEnabled) {
+                        window.setFlags(
+                            WindowManager.LayoutParams.FLAG_SECURE,
+                            WindowManager.LayoutParams.FLAG_SECURE
+                        )
+                    } else {
+                        window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                    }
+                }
+
                 var coupleProfile by remember { mutableStateOf(CoupleProfile()) }
+                var partnerLiveProfile by remember { mutableStateOf<CoupleProfile?>(null) }
                 var activeRoomId by remember { mutableStateOf<String?>(null) }
                 var isLoading by remember { mutableStateOf(false) }
                 var homeError by remember { mutableStateOf<String?>(null) }
@@ -101,39 +159,77 @@ class MainActivity : ComponentActivity() {
                         hubRepository.observeMyProfile(synced.uid).collect { latest ->
                             if (latest != null) coupleProfile = latest
                         }
+                    }.onFailure {
+                        homeError = "Connecting to couple cloud..."
                     }
                 }
 
-                val pairId = coupleProfile.couplePairId.ifBlank { "solo_${coupleProfile.uid}" }
-                val directMessagesState = if (coupleProfile.uid.isNotBlank()) {
+                LaunchedEffect(coupleProfile.partnerUid) {
+                    if (coupleProfile.partnerUid.isNotBlank()) {
+                        hubRepository.observePartnerLiveProfile(coupleProfile.partnerUid).collect { p ->
+                            partnerLiveProfile = p
+                        }
+                    } else {
+                        partnerLiveProfile = null
+                    }
+                }
+
+                val effectiveCoupleProfile = remember(coupleProfile, partnerLiveProfile) {
+                    val p = partnerLiveProfile
+                    if (p != null) {
+                        coupleProfile.copy(
+                            partnerName = p.name.ifBlank { coupleProfile.partnerName },
+                            partnerBio = p.bio.ifBlank { coupleProfile.partnerBio },
+                            partnerPhotoBase64 = p.photoBase64.ifBlank { coupleProfile.partnerPhotoBase64 },
+                            online = p.online,
+                            lastSeen = p.lastSeen
+                        )
+                    } else {
+                        coupleProfile
+                    }
+                }
+
+                if (appLockEnabled && !isAppUnlocked) {
+                    AppLockGateScreen(
+                        expectedPin = appLockPin,
+                        onUnlocked = { isAppUnlocked = true }
+                    )
+                    return@YouAndMeTheme
+                }
+
+                val pairId = effectiveCoupleProfile.couplePairId.ifBlank {
+                    if (effectiveCoupleProfile.uid.isNotBlank()) "solo_${effectiveCoupleProfile.uid}" else ""
+                }
+
+                val directMessagesState = if (pairId.isNotBlank()) {
                     hubRepository.observeDirectMessages(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
                 }
                 val directMessages by directMessagesState
 
-                val vaultNotesState = if (coupleProfile.uid.isNotBlank()) {
+                val vaultNotesState = if (pairId.isNotBlank()) {
                     hubRepository.observeVaultNotes(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<VaultNote>>(emptyList()) }
                 }
                 val vaultNotes by vaultNotesState
 
-                val vaultMediaState = if (coupleProfile.uid.isNotBlank()) {
+                val vaultMediaState = if (pairId.isNotBlank()) {
                     hubRepository.observeVaultMedia(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<VaultMediaItem>>(emptyList()) }
                 }
                 val vaultMedia by vaultMediaState
 
-                val watchHistoryState = if (coupleProfile.uid.isNotBlank()) {
+                val watchHistoryState = if (pairId.isNotBlank()) {
                     hubRepository.observeWatchHistory(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<WatchHistoryItem>>(emptyList()) }
                 }
                 val watchHistory by watchHistoryState
 
-                val puzzleStateFlow = if (coupleProfile.uid.isNotBlank()) {
+                val puzzleStateFlow = if (pairId.isNotBlank()) {
                     hubRepository.observePuzzleState(pairId).collectAsState(initial = PuzzleSessionState())
                 } else {
                     remember { mutableStateOf(PuzzleSessionState()) }
@@ -143,7 +239,8 @@ class MainActivity : ComponentActivity() {
                 val roomId = activeRoomId
                 if (roomId == null) {
                     HomeScreen(
-                        coupleProfile = coupleProfile,
+                        coupleProfile = effectiveCoupleProfile,
+                        partnerLiveProfile = partnerLiveProfile,
                         displayName = displayName,
                         onDisplayNameChange = { newName ->
                             displayName = newName
@@ -164,6 +261,16 @@ class MainActivity : ComponentActivity() {
                         onProfilePhotoChange = { newUri ->
                             profilePhotoUri = newUri
                             prefs.edit().putString("profile_photo_uri", newUri).apply()
+                            if (!newUri.isNullOrBlank()) {
+                                scope.launch {
+                                    val encodedPhoto = encodeUriToAvatarBase64(this@MainActivity, Uri.parse(newUri))
+                                    if (!encodedPhoto.isNullOrBlank()) {
+                                        runCatching {
+                                            hubRepository.syncMyProfile(displayName, profileBio, encodedPhoto)
+                                        }
+                                    }
+                                }
+                            }
                         },
                         chatTheme = chatTheme,
                         onChangeChatTheme = { newTheme ->
@@ -182,6 +289,20 @@ class MainActivity : ComponentActivity() {
                                 .putBoolean("overlay_enabled", newPrefs.enabled)
                                 .putInt("overlay_duration", newPrefs.durationSeconds)
                                 .apply()
+                        },
+                        appLockEnabled = appLockEnabled,
+                        onAppLockChange = { enabled, newPin ->
+                            appLockEnabled = enabled
+                            if (newPin.length == 4) {
+                                appLockPin = newPin
+                                prefs.edit().putString("app_lock_pin", newPin).apply()
+                            }
+                            prefs.edit().putBoolean("app_lock_enabled", enabled).apply()
+                        },
+                        screenshotShieldEnabled = screenshotShieldEnabled,
+                        onScreenshotShieldChange = { enabled ->
+                            screenshotShieldEnabled = enabled
+                            prefs.edit().putBoolean("screenshot_shield_enabled", enabled).apply()
                         },
                         directMessages = directMessages,
                         onSendDirectMessage = { text ->
@@ -241,7 +362,7 @@ class MainActivity : ComponentActivity() {
                                 homeError = null
                                 hubRepository.linkWithPartnerCode(code, displayName)
                                     .onSuccess { coupleProfile = it }
-                                    .onFailure { homeError = it.message }
+                                    .onFailure { homeError = it.message ?: "Failed to link partner" }
                             }
                         },
                         isLoading = isLoading,
@@ -286,12 +407,12 @@ class MainActivity : ComponentActivity() {
 
                     val currentTitle = uiState.room?.videoTitle.orEmpty()
                     LaunchedEffect(currentTitle) {
-                        if (currentTitle.isNotBlank() && coupleProfile.uid.isNotBlank()) {
+                        if (currentTitle.isNotBlank() && pairId.isNotBlank()) {
                             hubRepository.recordWatchHistory(
                                 pairId = pairId,
                                 title = currentTitle,
                                 sourceType = uiState.room?.sourceType.orEmpty(),
-                                watchedWith = coupleProfile.partnerName.ifBlank { uiState.room?.guestName ?: "Partner" }
+                                watchedWith = effectiveCoupleProfile.partnerName.ifBlank { uiState.room?.guestName ?: "Partner" }
                             )
                         }
                     }
@@ -336,7 +457,9 @@ class MainActivity : ComponentActivity() {
                         onSendMessage = { text -> watchViewModel.sendChatMessage(text, effectiveSender) },
                         onDismissWelcome = { watchViewModel.dismissWelcomeBanner() },
                         onLeaveRoom = {
-                            stopService(Intent(this@MainActivity, HostStreamForegroundService::class.java))
+                            runCatching {
+                                stopService(Intent(this@MainActivity, HostStreamForegroundService::class.java))
+                            }
                             watchViewModel.leaveRoom {
                                 activeRoomId = null
                             }
@@ -346,4 +469,97 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+private fun AppLockGateScreen(
+    expectedPin: String,
+    onUnlocked: () -> Unit
+) {
+    var pinInput by remember { mutableStateOf("") }
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(NavyBackground)
+            .padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Box(
+            modifier = Modifier
+                .size(84.dp)
+                .clip(CircleShape)
+                .background(AccentPink.copy(alpha = 0.16f))
+                .border(2.dp, AccentPink, CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Rounded.Shield, contentDescription = null, tint = AccentPink, modifier = Modifier.size(40.dp))
+        }
+        Spacer(modifier = Modifier.height(18.dp))
+        Text("you&me ❤️ Protected", fontSize = 24.sp, fontWeight = FontWeight.Bold, color = Color.White)
+        Spacer(modifier = Modifier.height(6.dp))
+        Text(
+            "Enter your 4-digit private app PIN to access your couple space",
+            color = TextSecondary,
+            fontSize = 13.sp,
+            textAlign = TextAlign.Center
+        )
+        Spacer(modifier = Modifier.height(22.dp))
+        OutlinedTextField(
+            value = pinInput,
+            onValueChange = {
+                if (it.length <= 4) {
+                    pinInput = it
+                    errorText = null
+                    if (it == expectedPin) onUnlocked()
+                }
+            },
+            label = { Text("4-Digit PIN") },
+            visualTransformation = PasswordVisualTransformation(),
+            singleLine = true,
+            shape = RoundedCornerShape(14.dp),
+            modifier = Modifier.width(220.dp)
+        )
+        if (errorText != null) {
+            Text(errorText!!, color = StatusRed, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+        }
+        Spacer(modifier = Modifier.height(16.dp))
+        Button(
+            onClick = {
+                if (pinInput == expectedPin) onUnlocked()
+                else errorText = "Incorrect PIN. Try again."
+            },
+            colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
+            shape = RoundedCornerShape(14.dp)
+        ) {
+            Icon(Icons.Rounded.Lock, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text("Unlock App", color = NavyBackground, fontWeight = FontWeight.Bold)
+        }
+    }
+}
+
+private suspend fun encodeUriToAvatarBase64(context: Context, uri: Uri): String? = withContext(Dispatchers.IO) {
+    runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            val raw = BitmapFactory.decodeStream(stream) ?: return@use null
+            val maxDim = 320
+            val scale = minOf(
+                maxDim.toFloat() / raw.width.coerceAtLeast(1),
+                maxDim.toFloat() / raw.height.coerceAtLeast(1),
+                1f
+            )
+            val scaled = Bitmap.createScaledBitmap(
+                raw,
+                (raw.width * scale).toInt().coerceAtLeast(64),
+                (raw.height * scale).toInt().coerceAtLeast(64),
+                true
+            )
+            val out = ByteArrayOutputStream()
+            scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+            Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+        }
+    }.getOrNull()
 }
