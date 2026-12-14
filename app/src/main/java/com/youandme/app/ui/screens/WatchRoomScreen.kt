@@ -16,13 +16,7 @@ import android.view.ViewGroup
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -95,7 +89,7 @@ fun WatchRoomScreen(
     onSetReplyingTo: (ChatMessage?) -> Unit,
     onReactToMessage: (String, String) -> Unit,
     onSendMessage: (String) -> Unit,
-    onDismissWelcome: () -> Unit,
+    onDismissWelcome: () -> Unit = {},
     onLeaveRoom: () -> Unit
 ) {
     val context = LocalContext.current
@@ -595,17 +589,14 @@ fun WatchRoomScreen(
                 }
 
                 if (isFullScreen && showFullScreenChatDrawer && !isInPipMode) {
-                    val activeReply = uiState.replyingToMessage
-                    val currentMessages = uiState.messages
-                    val currentUserId = uiState.currentUid
                     ChatPanel(
-                        messages = currentMessages,
-                        currentUid = currentUserId,
+                        messages = uiState.messages,
+                        currentUid = uiState.currentUid,
                         chatTheme = chatTheme,
                         onChangeChatTheme = onChangeChatTheme,
                         chatWallpaperUri = chatWallpaperUri,
                         onChangeChatWallpaper = onChangeChatWallpaper,
-                        replyingTo = activeReply,
+                        replyingTo = uiState.replyingToMessage,
                         onSetReplyingTo = onSetReplyingTo,
                         onReactToMessage = onReactToMessage,
                         onSendMessage = onSendMessage,
@@ -706,17 +697,14 @@ fun WatchRoomScreen(
                     )
                 }
 
-                val bottomReply = uiState.replyingToMessage
-                val bottomMessages = uiState.messages
-                val bottomUserId = uiState.currentUid
                 ChatPanel(
-                    messages = bottomMessages,
-                    currentUid = bottomUserId,
+                    messages = uiState.messages,
+                    currentUid = uiState.currentUid,
                     chatTheme = chatTheme,
                     onChangeChatTheme = onChangeChatTheme,
                     chatWallpaperUri = chatWallpaperUri,
                     onChangeChatWallpaper = onChangeChatWallpaper,
-                    replyingTo = bottomReply,
+                    replyingTo = uiState.replyingToMessage,
                     onSetReplyingTo = onSetReplyingTo,
                     onReactToMessage = onReactToMessage,
                     onSendMessage = onSendMessage,
@@ -726,64 +714,6 @@ fun WatchRoomScreen(
                         .weight(1f)
                         .fillMaxWidth()
                 )
-            }
-        }
-
-        val welcomePartner = uiState.welcomePartnerName
-        AnimatedVisibility(
-            visible = welcomePartner != null && !isInPipMode,
-            enter = scaleIn() + fadeIn(),
-            exit = scaleOut() + fadeOut(),
-            modifier = Modifier.align(Alignment.Center).padding(24.dp)
-        ) {
-            Surface(
-                shape = RoundedCornerShape(28.dp),
-                color = NavySurface,
-                shadowElevation = 16.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .border(
-                        width = 2.dp,
-                        brush = Brush.horizontalGradient(listOf(AccentPink, SecondaryPink, AccentPink)),
-                        shape = RoundedCornerShape(28.dp)
-                    )
-                    .clickable { onDismissWelcome() }
-            ) {
-                Column(
-                    modifier = Modifier
-                        .background(
-                            Brush.verticalGradient(
-                                listOf(AccentPink.copy(alpha = 0.22f), NavySurface)
-                            )
-                        )
-                        .padding(horizontal = 24.dp, vertical = 28.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(text = "🎉❤️✨", fontSize = 40.sp)
-                    Spacer(modifier = Modifier.height(10.dp))
-                    Text(
-                        text = "WELCOME",
-                        fontSize = 14.sp,
-                        letterSpacing = 3.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = SecondaryPink
-                    )
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = welcomePartner.orEmpty(),
-                        fontSize = 32.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        color = Color.White,
-                        textAlign = TextAlign.Center
-                    )
-                    Spacer(modifier = Modifier.height(8.dp))
-                    Text(
-                        text = "Joined your private watch room! Enjoy together 🍿💕",
-                        fontSize = 14.sp,
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center
-                    )
-                }
             }
         }
     }
