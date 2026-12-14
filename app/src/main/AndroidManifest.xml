@@ -52,6 +52,6 @@ android:scheme="https" />
 ​<service
 android:name=".streaming.HostStreamForegroundService"
 android:exported="false"
-android:foregroundServiceType="mediaPlayback" />
+android:foregroundServiceType="mediaPlayback|mediaProjection" />
 </application>
 </manifest>
