@@ -1,6 +1,6 @@
-MainActivity · KT
 package com.youandme.app
- 
+
+import android.app.PictureInPictureParams
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
