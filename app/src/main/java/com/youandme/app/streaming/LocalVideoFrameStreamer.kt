@@ -397,6 +397,10 @@ class LocalVideoFrameStreamer(
         isPlaying = false
         videoJob?.cancel()
         audioJob?.cancel()
+        // Decoder threads ke band hone ka wait, warna release ke baad crash hota hai
+        runBlocking {
+            withTimeoutOrNull(700) { listOfNotNull(videoJob, audioJob).joinAll() }
+        }
         runCatching {
             surfaceTextureHelper.stopListening()
             capturerObserver.onCapturerStopped()
