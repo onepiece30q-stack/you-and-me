@@ -1,103 +1,207 @@
-package com.youandme.app.ui.screens
+package com.youandme.app.ui.components
 
+import android.content.ClipDescription
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.util.Base64
-import android.widget.MediaController
-import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.content.MediaType
+import androidx.compose.foundation.content.ReceiveContentListener
+import androidx.compose.foundation.content.consume
+import androidx.compose.foundation.content.contentReceiver
+import androidx.compose.foundation.content.hasMediaType
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.rounded.Chat
+import androidx.compose.material.icons.automirrored.rounded.Reply
+import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
-import com.youandme.app.model.*
-import com.youandme.app.ui.components.ChatPanel
-import com.youandme.app.ui.components.FloatingVibeOverlay
+import com.youandme.app.model.ChatMessage
+import com.youandme.app.model.ChatThemeStyle
 import com.youandme.app.ui.theme.*
 import java.io.ByteArrayOutputStream
-import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
-@OptIn(ExperimentalMaterial3Api::class)
+data class BubuDuduSticker(
+    val art: String,
+    val label: String,
+    val animType: String
+)
+
+private val BubuDuduStickersPack = listOf(
+    BubuDuduSticker("🐻❤️🐼", "Bubu Dudu Love", "PULSE"),
+    BubuDuduSticker("🐻🤗🐼", "Warm Bear Hug", "BOUNCE"),
+    BubuDuduSticker("🐼😘🐻", "Flying Kisses", "WIGGLE"),
+    BubuDuduSticker("🐻🥺🐼", "Miss You So Much", "PULSE"),
+    BubuDuduSticker("🐼🍿🐻", "Movie & Popcorn", "BOUNCE"),
+    BubuDuduSticker("🐻😭🐼", "Bubu Crying", "WIGGLE"),
+    BubuDuduSticker("🐼💃🐻", "Happy Dance", "WIGGLE"),
+    BubuDuduSticker("🐻😴🐼", "Sleepy Cuddles", "PULSE"),
+    BubuDuduSticker("🐼😤🐻", "Angry Bubu!", "WIGGLE"),
+    BubuDuduSticker("🐻🌹🐼", "Rose For You", "PULSE"),
+    BubuDuduSticker("🐼🍫🐻", "Sweet Chocolate", "BOUNCE"),
+    BubuDuduSticker("🐻🙈🐼", "Shy Dudu", "WIGGLE"),
+    BubuDuduSticker("🐼👑🐻", "My Forever Queen", "PULSE"),
+    BubuDuduSticker("🐻🔥🐼", "Cinema Hype!", "BOUNCE"),
+    BubuDuduSticker("🐼🫶🐻", "Heart Hands", "PULSE"),
+    BubuDuduSticker("🐻✨🐼", "Magic Moments", "PULSE")
+)
+
+private val FrequentEmojis = listOf(
+    "❤️", "😂", "😍", "🥺", "🔥", "😭", "🥰", "😱", "👏", "🍿", "✨", "🙈", "💯", "😘", "🤣", "💔"
+)
+
+private val QuickBubbleReactions = listOf("❤️", "😂", "😍", "🔥", "😭")
+
+data class ChatPalette(
+    val bgTop: Color,
+    val bgBottom: Color,
+    val headerBg: Color,
+    val myBubble: Color,
+    val myText: Color,
+    val partnerBubble: Color,
+    val partnerText: Color,
+    val accent: Color
+)
+
+private fun paletteFor(theme: ChatThemeStyle): ChatPalette = when (theme) {
+    ChatThemeStyle.MIDNIGHT_ROMANCE -> ChatPalette(
+        bgTop = Color(0xFF15192E),
+        bgBottom = Color(0xFF211730),
+        headerBg = Color(0xFF222740),
+        myBubble = Color(0xFFFF6B9D),
+        myText = Color(0xFF101321),
+        partnerBubble = Color(0xFF282E4A),
+        partnerText = Color.White,
+        accent = Color(0xFFFF6B9D)
+    )
+    ChatThemeStyle.ROSE_VELVET -> ChatPalette(
+        bgTop = Color(0xFF2B111E),
+        bgBottom = Color(0xFF42172B),
+        headerBg = Color(0xFF3A1426),
+        myBubble = Color(0xFFFF85A1),
+        myText = Color(0xFF1F0A14),
+        partnerBubble = Color(0xFF521E36),
+        partnerText = Color(0xFFFFEEF2),
+        accent = Color(0xFFFF85A1)
+    )
+    ChatThemeStyle.STARLIGHT_LAVENDER -> ChatPalette(
+        bgTop = Color(0xFF1C1636),
+        bgBottom = Color(0xFF2D2154),
+        headerBg = Color(0xFF271E4A),
+        myBubble = Color(0xFFC084FC),
+        myText = Color(0xFF140E29),
+        partnerBubble = Color(0xFF392B69),
+        partnerText = Color(0xFFF5F3FF),
+        accent = Color(0xFFC084FC)
+    )
+    ChatThemeStyle.SUNSET_GOLD -> ChatPalette(
+        bgTop = Color(0xFF291A14),
+        bgBottom = Color(0xFF3D251B),
+        headerBg = Color(0xFF362118),
+        myBubble = Color(0xFFFBBF24),
+        myText = Color(0xFF1F1209),
+        partnerBubble = Color(0xFF4F3124),
+        partnerText = Color(0xFFFFFBEB),
+        accent = Color(0xFFFBBF24)
+    )
+}
+
 @Composable
-fun HomeScreen(
-    coupleProfile: CoupleProfile,
-    displayName: String,
-    onDisplayNameChange: (String) -> Unit,
-    profileBio: String,
-    onProfileBioChange: (String) -> Unit,
-    profilePhotoUri: String?,
-    onProfilePhotoChange: (String?) -> Unit,
+fun AnimatedStickerVisual(art: String, fontSizeSp: Int = 34) {
+    val infiniteTransition = rememberInfiniteTransition(label = "bubuDudu")
+    val scale by infiniteTransition.animateFloat(
+        initialValue = 0.94f,
+        targetValue = 1.08f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(750, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "scale"
+    )
+    val rotation by infiniteTransition.animateFloat(
+        initialValue = -5f,
+        targetValue = 5f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(650, easing = FastOutSlowInEasing),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "rot"
+    )
+    Text(
+        text = art,
+        fontSize = fontSizeSp.sp,
+        modifier = Modifier
+            .scale(scale)
+            .rotate(rotation)
+    )
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+fun ChatPanel(
+    messages: List<ChatMessage>,
+    currentUid: String,
     chatTheme: ChatThemeStyle,
     onChangeChatTheme: (ChatThemeStyle) -> Unit,
-    chatWallpaperUri: String?,
-    onChangeChatWallpaper: (String?) -> Unit,
-    overlayPrefs: OverlayPreferences,
-    onOverlayPrefsChange: (OverlayPreferences) -> Unit,
-    directMessages: List<ChatMessage>,
-    onSendDirectMessage: (String) -> Unit,
-    onSendDirectSticker: (String, String, String) -> Unit,
-    onReactDirectMessage: (String, String) -> Unit,
-    vaultNotes: List<VaultNote>,
-    onAddVaultNote: (title: String, body: String, dateLabel: String) -> Unit,
-    vaultMedia: List<VaultMediaItem>,
-    onAddVaultMedia: (mediaType: String, caption: String, base64Data: String, mimeType: String) -> Unit,
-    watchHistory: List<WatchHistoryItem>,
-    puzzleState: PuzzleSessionState,
-    onUpdatePuzzle: (PuzzleSessionState) -> Unit,
-    onLinkPartnerCode: (String) -> Unit,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onClearError: () -> Unit,
-    onCreateRoom: () -> Unit,
-    onJoinRoom: (String) -> Unit
+    chatWallpaperUri: String? = null,
+    onChangeChatWallpaper: ((String?) -> Unit)? = null,
+    replyingTo: ChatMessage?,
+    onSetReplyingTo: (ChatMessage?) -> Unit,
+    onReactToMessage: (messageId: String, emoji: String) -> Unit,
+    onSendMessage: (String) -> Unit,
+    onSendSticker: (emoji: String, label: String, stickerImageBase64: String) -> Unit,
+    onTrigger2608Fireworks: (() -> Unit)? = null,
+    onClosePanel: (() -> Unit)? = null,
+    titleOverride: String = "Room Chat 💬",
+    modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val clipboard = LocalClipboardManager.current
-    val specialDate = remember { getSpecialDateStatus() }
+    var inputText by remember { mutableStateOf("") }
+    var showStickerOrEmojiDrawer by remember { mutableStateOf(false) }
+    var selectedDrawerTab by remember { mutableIntStateOf(0) }
+    var showThemeSelector by remember { mutableStateOf(false) }
+    var activeReactionTargetId by remember { mutableStateOf<String?>(null) }
+    val listState = rememberLazyListState()
+    val palette = remember(chatTheme) { paletteFor(chatTheme) }
 
-    var selectedTab by remember { mutableIntStateOf(2) }
-    var showJoinDialog by remember { mutableStateOf(false) }
-    var showSettingsSheet by remember { mutableStateOf(false) }
-    var roomCodeInput by remember { mutableStateOf("") }
-    var fireworksTrigger by remember { mutableLongStateOf(0L) }
-
-    val photoPickerLauncher = rememberLauncherForActivityResult(
+    val wallpaperPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri: Uri? ->
         if (uri != null) {
@@ -107,1042 +211,627 @@ fun HomeScreen(
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            onProfilePhotoChange(uri.toString())
+            onChangeChatWallpaper?.invoke(uri.toString())
         }
     }
 
-    Scaffold(
-        containerColor = MaterialTheme.colorScheme.background,
-        topBar = {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .statusBarsPadding()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(38.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(
-                                        if (specialDate.is26thOfMonth) listOf(AnniversaryGold, AnniversaryRose)
-                                        else listOf(AccentPink, Color(0xFF9333EA))
+    // Receives stickers/GIFs/images directly from Gboard, Samsung Keyboard, SwiftKey, etc.!
+    val keyboardStickerReceiver = remember {
+        ReceiveContentListener { transferableContent ->
+            if (!transferableContent.hasMediaType(MediaType.Image)) {
+                transferableContent
+            } else {
+                transferableContent.consume { item ->
+                    val uri = item.uri
+                    if (uri != null) {
+                        runCatching {
+                            context.contentResolver.openInputStream(uri)?.use { stream ->
+                                val raw = BitmapFactory.decodeStream(stream)
+                                if (raw != null) {
+                                    val maxDim = 240
+                                    val scale = minOf(
+                                        maxDim.toFloat() / raw.width.coerceAtLeast(1),
+                                        maxDim.toFloat() / raw.height.coerceAtLeast(1),
+                                        1f
                                     )
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Favorite,
-                                contentDescription = null,
-                                tint = Color.White,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Column {
-                            Text(
-                                text = "you&me ❤️",
-                                style = MaterialTheme.typography.headlineMedium,
-                                fontSize = 20.sp,
-                                fontWeight = FontWeight.Bold
-                            )
-                            Text(
-                                text = if (coupleProfile.partnerName.isNotBlank()) {
-                                    "Linked with ${coupleProfile.partnerName} 💕"
-                                } else {
-                                    "Our Private World ✨"
-                                },
-                                fontSize = 11.sp,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        }
-                    }
-
-                    IconButton(
-                        onClick = { showSettingsSheet = true },
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.surface)
-                    ) {
-                        Icon(Icons.Rounded.Settings, contentDescription = "Settings", tint = TextPrimary)
-                    }
-                }
-
-                if (specialDate.is26thOfMonth) {
-                    Surface(
-                        color = AnniversaryGold.copy(alpha = 0.18f),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                            .clip(RoundedCornerShape(14.dp))
-                            .border(1.dp, AnniversaryGold, RoundedCornerShape(14.dp))
-                            .clickable { fireworksTrigger = System.currentTimeMillis() }
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("🥂✨", fontSize = 22.sp)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(specialDate.bannerTitle, fontWeight = FontWeight.Bold, color = AnniversaryGold, fontSize = 13.sp)
-                                Text(specialDate.bannerSubtitle, color = Color.White, fontSize = 11.sp)
+                                    val scaled = Bitmap.createScaledBitmap(
+                                        raw,
+                                        (raw.width * scale).toInt().coerceAtLeast(48),
+                                        (raw.height * scale).toInt().coerceAtLeast(48),
+                                        true
+                                    )
+                                    val out = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.WEBP_LOSSY, 72, out)
+                                    val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                                    onSendSticker("💖", "Keyboard Sticker", b64)
+                                }
                             }
                         }
-                    }
-                }
-            }
-        },
-        bottomBar = {
-            NavigationBar(
-                containerColor = MaterialTheme.colorScheme.surface,
-                tonalElevation = 8.dp
-            ) {
-                NavigationBarItem(
-                    selected = selectedTab == 0,
-                    onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = "Secret Vault") },
-                    label = { Text("Vault", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 1,
-                    onClick = { selectedTab = 1 },
-                    icon = { Icon(Icons.AutoMirrored.Rounded.Chat, contentDescription = "Chat") },
-                    label = { Text("Chat", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 2,
-                    onClick = { selectedTab = 2 },
-                    icon = {
-                        Box(
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    Brush.linearGradient(listOf(AccentPink, Color(0xFF9333EA)))
-                                ),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Icon(Icons.Rounded.Movie, contentDescription = "Watch Together", tint = Color.White)
-                        }
-                    },
-                    label = { Text("Cinema", fontSize = 11.sp, fontWeight = FontWeight.Bold) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 3,
-                    onClick = { selectedTab = 3 },
-                    icon = { Icon(Icons.Rounded.Extension, contentDescription = "Tanggle Puzzle") },
-                    label = { Text("Puzzle", fontSize = 11.sp) }
-                )
-                NavigationBarItem(
-                    selected = selectedTab == 4,
-                    onClick = { selectedTab = 4 },
-                    icon = { Icon(Icons.Rounded.Person, contentDescription = "Profile") },
-                    label = { Text("Profile", fontSize = 11.sp) }
-                )
-            }
-        }
-    ) { innerPadding ->
-        Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
-            when (selectedTab) {
-                0 -> SecretCoupleVaultTab(
-                    vaultNotes = vaultNotes,
-                    vaultMedia = vaultMedia,
-                    onAddVaultNote = onAddVaultNote,
-                    onAddVaultMedia = onAddVaultMedia
-                )
-
-                1 -> {
-                    var replyingTo by remember { mutableStateOf<ChatMessage?>(null) }
-                    ChatPanel(
-                        messages = directMessages,
-                        currentUid = coupleProfile.uid,
-                        chatTheme = chatTheme,
-                        onChangeChatTheme = onChangeChatTheme,
-                        chatWallpaperUri = chatWallpaperUri,
-                        onChangeChatWallpaper = onChangeChatWallpaper,
-                        replyingTo = replyingTo,
-                        onSetReplyingTo = { replyingTo = it },
-                        onReactToMessage = onReactDirectMessage,
-                        onSendMessage = { text ->
-                            onSendDirectMessage(text)
-                            replyingTo = null
-                        },
-                        onSendSticker = onSendDirectSticker,
-                        onTrigger2608Fireworks = { fireworksTrigger = System.currentTimeMillis() },
-                        titleOverride = if (coupleProfile.partnerName.isNotBlank()) {
-                            "Chat with ${coupleProfile.partnerName} ❤️"
-                        } else {
-                            "Couple Private Chat 💬"
-                        },
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
-
-                2 -> CinemaAndHistoryTab(
-                    watchHistory = watchHistory,
-                    isLoading = isLoading,
-                    errorMessage = errorMessage,
-                    onClearError = onClearError,
-                    onCreateRoom = onCreateRoom,
-                    onOpenJoinDialog = {
-                        onClearError()
-                        showJoinDialog = true
-                    }
-                )
-
-                3 -> TangglePuzzleScreen(
-                    puzzleState = puzzleState,
-                    myName = displayName.ifBlank { "Me" },
-                    partnerName = coupleProfile.partnerName,
-                    onUpdatePuzzle = onUpdatePuzzle
-                )
-
-                4 -> ProfileAndPartnerTab(
-                    coupleProfile = coupleProfile,
-                    displayName = displayName,
-                    onDisplayNameChange = onDisplayNameChange,
-                    profileBio = profileBio,
-                    onProfileBioChange = onProfileBioChange,
-                    profilePhotoUri = profilePhotoUri,
-                    onPickPhoto = { photoPickerLauncher.launch(arrayOf("image/*")) },
-                    onCopyMyCode = {
-                        clipboard.setText(AnnotatedString(coupleProfile.linkCode))
-                    },
-                    onLinkPartnerCode = onLinkPartnerCode,
-                    errorMessage = errorMessage
-                )
-            }
-
-            FloatingVibeOverlay(
-                emojiBursts = emptyList(),
-                heartbeatPulseTrigger = fireworksTrigger,
-                laughPulseTrigger = fireworksTrigger
-            )
-        }
-    }
-
-    if (showJoinDialog) {
-        AlertDialog(
-            onDismissRequest = { showJoinDialog = false },
-            containerColor = NavySurface,
-            title = { Text("Join Private Room", style = MaterialTheme.typography.titleMedium) },
-            text = {
-                Column {
-                    Text(
-                        "Enter the 6-character room code or paste the invite link shared by your partner.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(modifier = Modifier.height(14.dp))
-                    OutlinedTextField(
-                        value = roomCodeInput,
-                        onValueChange = { roomCodeInput = it },
-                        placeholder = { Text("e.g. K9P4LM") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showJoinDialog = false
-                        onJoinRoom(roomCodeInput)
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentPink)
-                ) {
-                    Text("Join Room", color = NavyBackground, fontWeight = FontWeight.Bold)
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { showJoinDialog = false }) {
-                    Text("Cancel", color = TextSecondary)
-                }
-            }
-        )
-    }
-
-    if (showSettingsSheet) {
-        ModalBottomSheet(
-            onDismissRequest = { showSettingsSheet = false },
-            containerColor = NavySurface
-        ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 24.dp, vertical = 12.dp)
-            ) {
-                Text("Floating Overlay Settings", style = MaterialTheme.typography.titleMedium)
-                Spacer(modifier = Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text("Floating Chat Messages", style = MaterialTheme.typography.bodyLarge)
-                        Text("Show incoming messages during Fullscreen & Reels Share", style = MaterialTheme.typography.bodyMedium)
-                    }
-                    Switch(
-                        checked = overlayPrefs.enabled,
-                        onCheckedChange = { onOverlayPrefsChange(overlayPrefs.copy(enabled = it)) },
-                        colors = SwitchDefaults.colors(checkedTrackColor = AccentPink)
-                    )
-                }
-                Spacer(modifier = Modifier.height(24.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun SecretCoupleVaultTab(
-    vaultNotes: List<VaultNote>,
-    vaultMedia: List<VaultMediaItem>,
-    onAddVaultNote: (String, String, String) -> Unit,
-    onAddVaultMedia: (String, String, String, String) -> Unit
-) {
-    val context = LocalContext.current
-    var isUnlocked by remember { mutableStateOf(false) }
-    var pinInput by remember { mutableStateOf("") }
-    var pinError by remember { mutableStateOf(false) }
-    var vaultSubTab by remember { mutableIntStateOf(0) } // 0 = Photos & Videos, 1 = Love Notes
-    var showAddNoteDialog by remember { mutableStateOf(false) }
-    var selectedMediaPreview by remember { mutableStateOf<VaultMediaItem?>(null) }
-    var vaultUploadMessage by remember { mutableStateOf<String?>(null) }
-
-    val vaultPhotoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.openInputStream(uri)?.use { stream ->
-                    val raw = BitmapFactory.decodeStream(stream)
-                    if (raw != null) {
-                        val maxDim = 900
-                        val scale = minOf(
-                            maxDim.toFloat() / raw.width.coerceAtLeast(1),
-                            maxDim.toFloat() / raw.height.coerceAtLeast(1),
-                            1f
-                        )
-                        val scaled = Bitmap.createScaledBitmap(
-                            raw,
-                            (raw.width * scale).toInt().coerceAtLeast(100),
-                            (raw.height * scale).toInt().coerceAtLeast(100),
-                            true
-                        )
-                        val out = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
-                        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
-                        onAddVaultMedia("PHOTO", "Private Memory ❤️", b64, "image/jpeg")
-                        vaultUploadMessage = "Photo saved & synced with your partner ❤️"
-                    }
-                }
-            }
-        }
-    }
-
-    val vaultVideoPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.GetContent()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
-                if (bytes != null) {
-                    if (bytes.size > 6 * 1024 * 1024) {
-                        vaultUploadMessage = "Please select a short video clip under 6 MB for instant partner sync!"
+                        true
                     } else {
-                        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
-                        onAddVaultMedia("VIDEO", "Secret Video Clip 🎥", b64, "video/mp4")
-                        vaultUploadMessage = "Private video synced with your partner ❤️"
+                        false
                     }
                 }
             }
         }
     }
 
-    if (!isUnlocked) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(24.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.Center
-        ) {
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
+    }
+
+    Box(
+        modifier = modifier
+            .background(Brush.verticalGradient(listOf(palette.bgTop, palette.bgBottom)))
+            .imePadding()
+    ) {
+        // Optional Custom Gallery Wallpaper Background
+        if (!chatWallpaperUri.isNullOrBlank()) {
+            AsyncImage(
+                model = Uri.parse(chatWallpaperUri),
+                contentDescription = "Chat Wallpaper",
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            // Soft dark dim overlay for crystal-clear bubble legibility
             Box(
                 modifier = Modifier
-                    .size(76.dp)
-                    .clip(CircleShape)
-                    .background(AccentPink.copy(alpha = 0.16f))
-                    .border(2.dp, AccentPink, CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(Icons.Rounded.Lock, contentDescription = null, tint = AccentPink, modifier = Modifier.size(36.dp))
-            }
-            Spacer(modifier = Modifier.height(16.dp))
-            Text("Private Couple Vault 🔒", style = MaterialTheme.typography.headlineMedium)
-            Spacer(modifier = Modifier.height(6.dp))
-            Text(
-                "Enter your secret 4-digit passcode to unlock private photos, videos & letters",
-                style = MaterialTheme.typography.bodyMedium,
-                textAlign = TextAlign.Center
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
             )
-            Spacer(modifier = Modifier.height(20.dp))
-            OutlinedTextField(
-                value = pinInput,
-                onValueChange = {
-                    if (it.length <= 4) {
-                        pinInput = it
-                        pinError = false
-                        if (it == "2608") isUnlocked = true
-                    }
-                },
-                label = { Text("Secret Passcode") },
-                visualTransformation = PasswordVisualTransformation(),
-                singleLine = true,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.width(220.dp)
-            )
-            if (pinError) {
-                Text("Incorrect passcode. Try again.", color = StatusRed, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            Button(
-                onClick = {
-                    if (pinInput == "2608") isUnlocked = true else pinError = true
-                },
-                colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Text("Unlock Vault ❤️", color = NavyBackground, fontWeight = FontWeight.Bold)
-            }
         }
-    } else {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(horizontal = 16.dp, vertical = 10.dp)
-        ) {
+
+        Column(modifier = Modifier.fillMaxSize()) {
+            // Header with Theme & Wallpaper Switcher
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.headerBg.copy(alpha = 0.94f))
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
-                    Text("Our Private Vault 💕", style = MaterialTheme.typography.headlineMedium, fontSize = 20.sp)
-                    Text("Shared & visible on both partner phones", fontSize = 12.sp, color = SecondaryPink)
-                }
-                IconButton(
-                    onClick = {
-                        isUnlocked = false
-                        pinInput = ""
-                    },
-                    modifier = Modifier.background(NavySurface, CircleShape)
-                ) {
-                    Icon(Icons.Rounded.Lock, contentDescription = "Lock Vault", tint = AccentPink)
-                }
-            }
-
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Sub-tabs: Photos & Videos vs Love Notes
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilterChip(
-                    selected = vaultSubTab == 0,
-                    onClick = { vaultSubTab = 0 },
-                    label = { Text("📸 Photos & Videos (${vaultMedia.size})") }
-                )
-                FilterChip(
-                    selected = vaultSubTab == 1,
-                    onClick = { vaultSubTab = 1 },
-                    label = { Text("💌 Love Notes (${vaultNotes.size})") }
-                )
-            }
-
-            if (vaultUploadMessage != null) {
-                Text(
-                    text = vaultUploadMessage!!,
-                    color = StatusGreen,
-                    fontSize = 12.sp,
-                    modifier = Modifier.padding(vertical = 4.dp)
-                )
-            }
-
-            Spacer(modifier = Modifier.height(8.dp))
-
-            if (vaultSubTab == 0) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Button(
-                        onClick = { vaultPhotoPicker.launch("image/*") },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Photo", color = NavyBackground, fontWeight = FontWeight.Bold)
-                    }
-                    OutlinedButton(
-                        onClick = { vaultVideoPicker.launch("video/*") },
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.weight(1f)
-                    ) {
-                        Icon(Icons.Rounded.VideoCall, contentDescription = null, tint = SecondaryPink, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Add Video", color = Color.White, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (vaultMedia.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            "No private photos or videos yet!\nAnything you add here will automatically sync so your partner can also view & play it ❤️",
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                        modifier = Modifier.fillMaxSize()
-                    ) {
-                        items(vaultMedia, key = { it.id }) { media ->
-                            val thumbBitmap = remember(media.id, media.base64Data) {
-                                runCatching {
-                                    val bytes = Base64.decode(media.base64Data, Base64.DEFAULT)
-                                    if (media.mediaType == "PHOTO") {
-                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                                    } else {
-                                        val tmp = File(context.cacheDir, "vault_thumb_${media.id}.mp4")
-                                        if (!tmp.exists()) tmp.writeBytes(bytes)
-                                        val retriever = MediaMetadataRetriever()
-                                        retriever.setDataSource(tmp.absolutePath)
-                                        val frame = retriever.getFrameAtTime(0)
-                                        retriever.release()
-                                        frame?.asImageBitmap()
-                                    }
-                                }.getOrNull()
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .aspectRatio(1f)
-                                    .clip(RoundedCornerShape(16.dp))
-                                    .background(NavySurface)
-                                    .border(1.dp, AccentPink.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
-                                    .clickable { selectedMediaPreview = media }
-                            ) {
-                                if (thumbBitmap != null) {
-                                    Image(
-                                        bitmap = thumbBitmap,
-                                        contentDescription = media.caption,
-                                        contentScale = ContentScale.Crop,
-                                        modifier = Modifier.fillMaxSize()
-                                    )
-                                }
-                                if (media.mediaType == "VIDEO") {
-                                    Box(
-                                        modifier = Modifier
-                                            .align(Alignment.Center)
-                                            .size(44.dp)
-                                            .clip(CircleShape)
-                                            .background(Color.Black.copy(alpha = 0.65f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Video", tint = AccentPink, modifier = Modifier.size(28.dp))
-                                    }
-                                }
-                                Surface(
-                                    color = Color.Black.copy(alpha = 0.65f),
-                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
-                                ) {
-                                    Text(
-                                        text = "By ${media.authorName}",
-                                        color = Color.White,
-                                        fontSize = 11.sp,
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                Button(
-                    onClick = { showAddNoteDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text("Write Secret Love Note", color = NavyBackground, fontWeight = FontWeight.Bold)
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                if (vaultNotes.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                        Text(
-                            "No secret notes yet! Write a love letter for your partner ❤️",
-                            color = TextSecondary,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                } else {
-                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        items(vaultNotes, key = { it.id }) { note ->
-                            Surface(
-                                shape = RoundedCornerShape(18.dp),
-                                color = NavySurface,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .border(1.dp, AccentPink.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                            ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Text(note.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentPink)
-                                        Text(note.dateLabel, fontSize = 11.sp, color = SecondaryPink)
-                                    }
-                                    Spacer(modifier = Modifier.height(6.dp))
-                                    Text(note.body, fontSize = 14.sp, color = Color.White, lineHeight = 20.sp)
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Text("— Written by ${note.authorName}", fontSize = 11.sp, color = TextSecondary)
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Fullscreen Viewer for Vault Photo or Video
-        val previewItem = selectedMediaPreview
-        if (previewItem != null) {
-            AlertDialog(
-                onDismissRequest = { selectedMediaPreview = null },
-                containerColor = NavySurface,
-                title = { Text("Saved by ${previewItem.authorName} ❤️") },
-                text = {
-                    if (previewItem.mediaType == "PHOTO") {
-                        val fullBitmap = remember(previewItem.id) {
-                            runCatching {
-                                val bytes = Base64.decode(previewItem.base64Data, Base64.DEFAULT)
-                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
-                            }.getOrNull()
-                        }
-                        if (fullBitmap != null) {
-                            Image(
-                                bitmap = fullBitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .heightIn(max = 380.dp)
-                                    .clip(RoundedCornerShape(14.dp))
-                            )
-                        }
-                    } else {
-                        val videoFile = remember(previewItem.id) {
-                            File(context.cacheDir, "vault_play_${previewItem.id}.mp4").apply {
-                                if (!exists()) writeBytes(Base64.decode(previewItem.base64Data, Base64.DEFAULT))
-                            }
-                        }
-                        AndroidView(
-                            factory = { ctx ->
-                                VideoView(ctx).apply {
-                                    setVideoPath(videoFile.absolutePath)
-                                    val controller = MediaController(ctx)
-                                    controller.setAnchorView(this)
-                                    setMediaController(controller)
-                                    start()
-                                }
-                            },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(320.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                        )
-                    }
-                },
-                confirmButton = {
-                    TextButton(onClick = { selectedMediaPreview = null }) {
-                        Text("Close", color = AccentPink, fontWeight = FontWeight.Bold)
-                    }
-                }
-            )
-        }
-
-        if (showAddNoteDialog) {
-            var title by remember { mutableStateOf("") }
-            var body by remember { mutableStateOf("") }
-            var dateLabel by remember { mutableStateOf("Forever ❤️") }
-            AlertDialog(
-                onDismissRequest = { showAddNoteDialog = false },
-                containerColor = NavySurface,
-                title = { Text("Write a Secret Love Note 💌") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
-                        OutlinedTextField(value = dateLabel, onValueChange = { dateLabel = it }, label = { Text("Memory Tag") }, singleLine = true)
-                        OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Your message...") }, minLines = 3)
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        onClick = {
-                            if (title.isNotBlank() && body.isNotBlank()) {
-                                onAddVaultNote(title, body, dateLabel)
-                                showAddNoteDialog = false
-                            }
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPink)
-                    ) {
-                        Text("Save to Vault", color = NavyBackground, fontWeight = FontWeight.Bold)
-                    }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showAddNoteDialog = false }) { Text("Cancel", color = TextSecondary) }
-                }
-            )
-        }
-    }
-}
-
-@Composable
-private fun CinemaAndHistoryTab(
-    watchHistory: List<WatchHistoryItem>,
-    isLoading: Boolean,
-    errorMessage: String?,
-    onClearError: () -> Unit,
-    onCreateRoom: () -> Unit,
-    onOpenJoinDialog: () -> Unit
-) {
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(vertical = 10.dp)
-    ) {
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(18.dp)) {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Movies & Reels Together 🎬📱",
-                        style = MaterialTheme.typography.headlineMedium,
-                        fontSize = 22.sp
+                        text = titleOverride,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = Color.White,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Spacer(modifier = Modifier.height(6.dp))
                     Text(
-                        text = "Stream phone movies with crisp synced audio, or share Instagram Reels & Shorts live with floating chat!",
-                        style = MaterialTheme.typography.bodyMedium,
-                        lineHeight = 19.sp
-                    )
-                    Spacer(modifier = Modifier.height(16.dp))
-
-                    Button(
-                        onClick = onCreateRoom,
-                        enabled = !isLoading,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
-                        modifier = Modifier.fillMaxWidth().height(56.dp)
-                    ) {
-                        if (isLoading) {
-                            CircularProgressIndicator(color = NavyBackground, modifier = Modifier.size(22.dp))
-                        } else {
-                            Icon(Icons.Rounded.AddCircle, contentDescription = null, tint = NavyBackground)
-                            Spacer(modifier = Modifier.width(10.dp))
-                            Text("Create Watch / Reels Room", color = NavyBackground, fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                        }
-                    }
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    OutlinedButton(
-                        onClick = onOpenJoinDialog,
-                        enabled = !isLoading,
-                        shape = RoundedCornerShape(16.dp),
-                        modifier = Modifier.fillMaxWidth().height(52.dp)
-                    ) {
-                        Icon(Icons.Rounded.Login, contentDescription = null, tint = SecondaryPink)
-                        Spacer(modifier = Modifier.width(10.dp))
-                        Text("Join Partner's Room", color = TextPrimary, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-        }
-
-        if (errorMessage != null) {
-            item {
-                Surface(
-                    color = StatusRed.copy(alpha = 0.16f),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth().clickable { onClearError() }
-                ) {
-                    Text(text = errorMessage, color = Color.White, modifier = Modifier.padding(12.dp), fontSize = 13.sp)
-                }
-            }
-        }
-
-        item {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(Icons.Rounded.History, contentDescription = null, tint = AccentPink, modifier = Modifier.size(20.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Our Watch History 📜", style = MaterialTheme.typography.titleMedium)
-            }
-        }
-
-        if (watchHistory.isEmpty()) {
-            item {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text(
-                        text = "Movies & Reels you watch together will appear here automatically!",
-                        style = MaterialTheme.typography.bodyMedium,
-                        modifier = Modifier.padding(16.dp)
+                        text = "Keyboard Stickers Supported ✨",
+                        fontSize = 11.sp,
+                        color = palette.accent
                     )
                 }
-            }
-        } else {
-            items(watchHistory, key = { it.id }) { item ->
-                val dateStr = remember(item.timestamp) {
-                    SimpleDateFormat("dd MMM yyyy • hh:mm a", Locale.getDefault()).format(Date(item.timestamp))
-                }
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier.padding(14.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(CircleShape)
-                                .background(AccentPink.copy(alpha = 0.16f)),
-                            contentAlignment = Alignment.Center
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onChangeChatWallpaper != null) {
+                        IconButton(
+                            onClick = { wallpaperPicker.launch(arrayOf("image/*")) },
+                            modifier = Modifier.size(34.dp)
                         ) {
                             Icon(
-                                imageVector = if (item.sourceType == VideoSourceType.REELS_SCREEN_SHARE.name) Icons.Rounded.ScreenShare else Icons.Rounded.Movie,
-                                contentDescription = null,
-                                tint = AccentPink
+                                Icons.Rounded.Wallpaper,
+                                contentDescription = "Set Chat Wallpaper",
+                                tint = palette.accent
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(item.title, fontWeight = FontWeight.Bold, fontSize = 14.sp, color = Color.White)
-                            Text("Watched with ${item.watchedWith} • $dateStr", fontSize = 11.sp, color = TextSecondary)
+                    }
+                    IconButton(
+                        onClick = { showThemeSelector = !showThemeSelector },
+                        modifier = Modifier.size(34.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Palette,
+                            contentDescription = "Chat Theme",
+                            tint = palette.accent
+                        )
+                    }
+                    if (onClosePanel != null) {
+                        IconButton(onClick = onClosePanel, modifier = Modifier.size(32.dp)) {
+                            Icon(
+                                Icons.Rounded.Close,
+                                contentDescription = "Close Chat",
+                                tint = TextSecondary
+                            )
                         }
                     }
                 }
             }
-        }
-    }
-}
 
-@Composable
-private fun ProfileAndPartnerTab(
-    coupleProfile: CoupleProfile,
-    displayName: String,
-    onDisplayNameChange: (String) -> Unit,
-    profileBio: String,
-    onProfileBioChange: (String) -> Unit,
-    profilePhotoUri: String?,
-    onPickPhoto: () -> Unit,
-    onCopyMyCode: () -> Unit,
-    onLinkPartnerCode: (String) -> Unit,
-    errorMessage: String?
-) {
-    var partnerCodeInput by remember { mutableStateOf("") }
-    var codeCopiedBanner by remember { mutableStateOf(false) }
+            if (showThemeSelector) {
+                LazyRow(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.headerBg.copy(alpha = 0.95f))
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!chatWallpaperUri.isNullOrBlank() && onChangeChatWallpaper != null) {
+                        item {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(StatusRed.copy(alpha = 0.25f))
+                                    .clickable {
+                                        onChangeChatWallpaper(null)
+                                        showThemeSelector = false
+                                    }
+                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.HideImage, contentDescription = null, tint = Color.White, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Remove BG", color = Color.White, fontSize = 12.sp)
+                            }
+                        }
+                    }
+                    items(ChatThemeStyle.entries) { style ->
+                        val stylePalette = paletteFor(style)
+                        val selected = style == chatTheme
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(if (selected) stylePalette.accent.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.25f))
+                                .border(
+                                    width = if (selected) 1.5.dp else 1.dp,
+                                    color = if (selected) stylePalette.accent else Color.White.copy(alpha = 0.15f),
+                                    shape = RoundedCornerShape(16.dp)
+                                )
+                                .clickable {
+                                    onChangeChatTheme(style)
+                                    showThemeSelector = false
+                                }
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(12.dp)
+                                    .clip(CircleShape)
+                                    .background(stylePalette.accent)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = style.displayName,
+                                color = Color.White,
+                                fontSize = 12.sp,
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                            )
+                        }
+                    }
+                }
+            }
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .padding(horizontal = 18.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
-        contentPadding = PaddingValues(vertical = 10.dp)
-    ) {
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(18.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally
+            // Messages List
+            if (messages.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(24.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = "Send a message or tap any saved sticker from your keyboard 🐻❤️🐼!",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+            } else {
+                LazyColumn(
+                    state = listState,
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp),
+                    contentPadding = PaddingValues(vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    items(messages, key = { it.id }) { msg ->
+                        val isMine = msg.senderUid == currentUid
+                        MessageBubble(
+                            message = msg,
+                            isMine = isMine,
+                            palette = palette,
+                            showReactionPicker = activeReactionTargetId == msg.id,
+                            onToggleReactionPicker = {
+                                activeReactionTargetId = if (activeReactionTargetId == msg.id) null else msg.id
+                            },
+                            onSelectReaction = { emoji ->
+                                onReactToMessage(msg.id, emoji)
+                                activeReactionTargetId = null
+                            },
+                            onReplyClick = {
+                                onSetReplyingTo(msg)
+                                activeReactionTargetId = null
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (replyingTo != null) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.headerBg)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(92.dp)
-                            .clip(CircleShape)
-                            .background(NavySurfaceElevated)
-                            .border(2.dp, AccentPink, CircleShape)
-                            .clickable { onPickPhoto() },
-                        contentAlignment = Alignment.Center
+                            .width(3.dp)
+                            .height(30.dp)
+                            .background(palette.accent, RoundedCornerShape(2.dp))
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Replying to ${replyingTo.senderName}",
+                            color = palette.accent,
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            text = replyingTo.text,
+                            color = TextSecondary,
+                            fontSize = 12.sp,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    IconButton(onClick = { onSetReplyingTo(null) }, modifier = Modifier.size(28.dp)) {
+                        Icon(Icons.Rounded.Close, contentDescription = "Cancel Reply", tint = TextSecondary, modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            if (showStickerOrEmojiDrawer) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(palette.headerBg)
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        if (!profilePhotoUri.isNullOrBlank()) {
-                            AsyncImage(
-                                model = Uri.parse(profilePhotoUri),
-                                contentDescription = "Profile Photo",
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Rounded.AddAPhoto, contentDescription = null, tint = AccentPink)
-                                Text("Photo", fontSize = 10.sp, color = SecondaryPink)
+                        FilterChip(
+                            selected = selectedDrawerTab == 0,
+                            onClick = { selectedDrawerTab = 0 },
+                            label = { Text("🐻 Bubu & Dudu") }
+                        )
+                        FilterChip(
+                            selected = selectedDrawerTab == 1,
+                            onClick = { selectedDrawerTab = 1 },
+                            label = { Text("😊 Emojis") }
+                        )
+                    }
+
+                    if (selectedDrawerTab == 0) {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(4),
+                            modifier = Modifier.height(185.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            items(BubuDuduStickersPack) { sticker ->
+                                Column(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(Color.White.copy(alpha = 0.08f))
+                                        .border(1.dp, palette.accent.copy(alpha = 0.25f), RoundedCornerShape(14.dp))
+                                        .clickable {
+                                            onSendSticker(sticker.art, sticker.label, "")
+                                        }
+                                        .padding(vertical = 8.dp, horizontal = 4.dp),
+                                    horizontalAlignment = Alignment.CenterHorizontally
+                                ) {
+                                    AnimatedStickerVisual(art = sticker.art, fontSizeSp = 22)
+                                    Spacer(modifier = Modifier.height(2.dp))
+                                    Text(
+                                        text = sticker.label,
+                                        fontSize = 9.sp,
+                                        color = Color.White.copy(alpha = 0.9f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    } else {
+                        LazyRow(
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            modifier = Modifier.padding(vertical = 6.dp)
+                        ) {
+                            items(FrequentEmojis) { emoji ->
+                                Text(
+                                    text = emoji,
+                                    fontSize = 26.sp,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { inputText += emoji }
+                                        .padding(4.dp)
+                                )
                             }
                         }
                     }
+                }
+            }
 
-                    Spacer(modifier = Modifier.height(14.dp))
-
-                    OutlinedTextField(
-                        value = displayName,
-                        onValueChange = onDisplayNameChange,
-                        label = { Text("Your Nickname") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+            // Input Bar with Keyboard Rich Content / Saved Stickers Receiver
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(palette.bgTop.copy(alpha = 0.95f))
+                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { showStickerOrEmojiDrawer = !showStickerOrEmojiDrawer }) {
+                    Icon(
+                        imageVector = Icons.Rounded.EmojiEmotions,
+                        contentDescription = "Stickers",
+                        tint = if (showStickerOrEmojiDrawer) palette.accent else TextSecondary
                     )
+                }
 
-                    Spacer(modifier = Modifier.height(10.dp))
+                OutlinedTextField(
+                    value = inputText,
+                    onValueChange = { inputText = it },
+                    placeholder = { Text("Message or keyboard sticker...", fontSize = 14.sp) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(22.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = palette.accent,
+                        unfocusedBorderColor = palette.headerBg,
+                        focusedContainerColor = palette.headerBg,
+                        unfocusedContainerColor = palette.headerBg
+                    ),
+                    modifier = Modifier
+                        .weight(1f)
+                        .contentReceiver(keyboardStickerReceiver)
+                )
 
-                    OutlinedTextField(
-                        value = profileBio,
-                        onValueChange = onProfileBioChange,
-                        label = { Text("Mood / Couple Bio") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier.fillMaxWidth()
+                Spacer(modifier = Modifier.width(8.dp))
+
+                IconButton(
+                    onClick = {
+                        val trimmed = inputText.trim()
+                        if (trimmed.isNotEmpty()) {
+                            if (trimmed.contains("26/08") || trimmed.contains("2608")) {
+                                onTrigger2608Fireworks?.invoke()
+                            }
+                            onSendMessage(trimmed)
+                            inputText = ""
+                        }
+                    },
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clip(CircleShape)
+                        .background(palette.accent)
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Send,
+                        contentDescription = "Send",
+                        tint = palette.myText
+                    )
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun MessageBubble(
+    message: ChatMessage,
+    isMine: Boolean,
+    palette: ChatPalette,
+    showReactionPicker: Boolean,
+    onToggleReactionPicker: () -> Unit,
+    onSelectReaction: (String) -> Unit,
+    onReplyClick: () -> Unit
+) {
+    val timeText = remember(message.timestamp) {
+        SimpleDateFormat("hh:mm a", Locale.getDefault()).format(Date(message.timestamp))
+    }
+
+    val decodedStickerBitmap = remember(message.stickerImageBase64) {
+        if (message.stickerImageBase64.isNotBlank()) {
+            runCatching {
+                val bytes = Base64.decode(message.stickerImageBase64, Base64.DEFAULT)
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+            }.getOrNull()
+        } else {
+            null
+        }
+    }
+
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
+    ) {
+        if (!isMine) {
+            Text(
+                text = message.senderName,
+                fontSize = 11.sp,
+                color = palette.accent,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
+            )
+        }
+
+        if (showReactionPicker) {
+            Row(
+                modifier = Modifier
+                    .padding(bottom = 4.dp)
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(palette.headerBg)
+                    .border(1.dp, palette.accent.copy(alpha = 0.5f), RoundedCornerShape(20.dp))
+                    .padding(horizontal = 8.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                QuickBubbleReactions.forEach { emoji ->
+                    Text(
+                        text = emoji,
+                        fontSize = 18.sp,
+                        modifier = Modifier
+                            .clickable { onSelectReaction(emoji) }
+                            .padding(2.dp)
+                    )
+                }
+                IconButton(onClick = onReplyClick, modifier = Modifier.size(26.dp)) {
+                    Icon(
+                        Icons.AutoMirrored.Rounded.Reply,
+                        contentDescription = "Reply",
+                        tint = palette.accent,
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
 
-        item {
-            Surface(
-                shape = RoundedCornerShape(22.dp),
-                color = MaterialTheme.colorScheme.surface,
+        if (message.isSticker) {
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .border(1.dp, AccentPink.copy(alpha = 0.4f), RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(22.dp))
+                    .background(
+                        if (decodedStickerBitmap != null) Color.Transparent
+                        else palette.headerBg.copy(alpha = 0.9f)
+                    )
+                    .then(
+                        if (decodedStickerBitmap == null) {
+                            Modifier.border(1.5.dp, palette.accent.copy(alpha = 0.45f), RoundedCornerShape(22.dp))
+                        } else Modifier
+                    )
+                    .combinedClickable(
+                        onClick = { onToggleReactionPicker() },
+                        onLongClick = { onToggleReactionPicker() }
+                    )
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Column(modifier = Modifier.padding(18.dp)) {
-                    Text("Add / Link Partner ❤️", style = MaterialTheme.typography.titleMedium, fontSize = 18.sp)
-                    Spacer(modifier = Modifier.height(6.dp))
+                if (decodedStickerBitmap != null) {
+                    Image(
+                        bitmap = decodedStickerBitmap,
+                        contentDescription = "Keyboard Sticker",
+                        contentScale = ContentScale.Fit,
+                        modifier = Modifier
+                            .size(132.dp)
+                            .clip(RoundedCornerShape(16.dp))
+                    )
+                } else {
+                    AnimatedStickerVisual(art = message.text, fontSizeSp = 36)
+                    if (message.stickerTitle.isNotBlank()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = message.stickerTitle,
+                            fontSize = 12.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.accent
+                        )
+                    }
+                }
+                Text(
+                    text = timeText,
+                    color = Color.White.copy(alpha = 0.7f),
+                    fontSize = 10.sp
+                )
+            }
+        } else {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = if (isMine) Arrangement.End else Arrangement.Start
+            ) {
+                if (isMine) {
+                    IconButton(onClick = onReplyClick, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = "Reply", tint = TextSecondary.copy(alpha = 0.6f), modifier = Modifier.size(15.dp))
+                    }
+                }
 
-                    if (coupleProfile.partnerName.isNotBlank()) {
-                        Surface(
-                            color = StatusGreen.copy(alpha = 0.16f),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                Surface(
+                    color = if (isMine) palette.myBubble else palette.partnerBubble,
+                    shape = RoundedCornerShape(
+                        topStart = 18.dp,
+                        topEnd = 18.dp,
+                        bottomStart = if (isMine) 18.dp else 4.dp,
+                        bottomEnd = if (isMine) 4.dp else 18.dp
+                    ),
+                    modifier = Modifier
+                        .widthIn(max = 270.dp)
+                        .combinedClickable(
+                            onClick = { onToggleReactionPicker() },
+                            onLongClick = { onToggleReactionPicker() }
+                        )
+                ) {
+                    Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
+                        if (message.replyToText.isNotBlank()) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(bottom = 6.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(Color.Black.copy(alpha = 0.2f))
+                                    .padding(horizontal = 8.dp, vertical = 4.dp)
                             ) {
-                                Icon(Icons.Rounded.Favorite, contentDescription = null, tint = StatusGreen)
-                                Spacer(modifier = Modifier.width(10.dp))
                                 Text(
-                                    text = "Connected with ${coupleProfile.partnerName} 💕",
-                                    color = Color.White,
-                                    fontWeight = FontWeight.Bold
+                                    text = message.replyToSender,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = if (isMine) palette.myText else palette.accent
+                                )
+                                Text(
+                                    text = message.replyToText,
+                                    fontSize = 12.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis,
+                                    color = if (isMine) palette.myText.copy(alpha = 0.85f) else TextSecondary
                                 )
                             }
                         }
-                        Spacer(modifier = Modifier.height(10.dp))
-                    }
 
-                    Text("Your Personal Couple Code:", fontSize = 12.sp, color = TextSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(NavySurfaceElevated)
-                            .clickable {
-                                onCopyMyCode()
-                                codeCopiedBanner = true
-                            }
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
                         Text(
-                            text = coupleProfile.linkCode.ifBlank { "Loading..." },
-                            fontSize = 22.sp,
-                            fontWeight = FontWeight.ExtraBold,
-                            letterSpacing = 3.sp,
-                            color = AccentPink
+                            text = message.text,
+                            color = if (isMine) palette.myText else palette.partnerText,
+                            fontSize = 15.sp
                         )
-                        Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy Code", tint = SecondaryPink)
-                    }
-                    if (codeCopiedBanner) {
-                        Text("Code copied! Share it with your partner ❤️", fontSize = 11.sp, color = StatusGreen, modifier = Modifier.padding(top = 4.dp))
-                    }
-
-                    Spacer(modifier = Modifier.height(14.dp))
-                    Text("Or enter your partner's 6-digit code:", fontSize = 12.sp, color = TextSecondary)
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        OutlinedTextField(
-                            value = partnerCodeInput,
-                            onValueChange = { partnerCodeInput = it.uppercase() },
-                            placeholder = { Text("Partner Code") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.weight(1f)
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = timeText,
+                            color = if (isMine) palette.myText.copy(alpha = 0.7f) else TextSecondary,
+                            fontSize = 10.sp,
+                            modifier = Modifier.align(Alignment.End)
                         )
-                        Button(
-                            onClick = { onLinkPartnerCode(partnerCodeInput) },
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier.height(54.dp)
-                        ) {
-                            Text("Link ❤️", color = NavyBackground, fontWeight = FontWeight.Bold)
-                        }
                     }
+                }
 
-                    if (errorMessage != null) {
-                        Text(errorMessage, color = StatusRed, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
+                if (!isMine) {
+                    IconButton(onClick = onReplyClick, modifier = Modifier.size(26.dp)) {
+                        Icon(Icons.AutoMirrored.Rounded.Reply, contentDescription = "Reply", tint = TextSecondary.copy(alpha = 0.6f), modifier = Modifier.size(15.dp))
                     }
+                }
+            }
+        }
+
+        if (message.reactions.isNotEmpty()) {
+            Row(
+                modifier = Modifier
+                    .padding(top = 2.dp, start = 6.dp, end = 6.dp)
+                    .clip(CircleShape)
+                    .background(palette.headerBg)
+                    .border(1.dp, palette.accent.copy(alpha = 0.4f), CircleShape)
+                    .padding(horizontal = 8.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                message.reactions.values.distinct().forEach { emoji ->
+                    Text(text = emoji, fontSize = 13.sp)
                 }
             }
         }
