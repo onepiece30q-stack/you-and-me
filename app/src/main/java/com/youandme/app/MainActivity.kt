@@ -130,9 +130,6 @@ class MainActivity : ComponentActivity() {
                     remember { mutableStateOf(PuzzleSessionState()) }
                 }
                 val puzzleState by puzzleStateFlow
-                        isLoading = false
-                    }
-                }
 
                 val roomId = activeRoomId
                 if (roomId == null) {
@@ -231,9 +228,6 @@ class MainActivity : ComponentActivity() {
                                         activeRoomId = room.roomId
                                     }
                                     .onFailure { homeError = it.message ?: "Failed to create room" }
-                                isLoading = false
-                            }
-                        },
                         onJoinRoom = { codeInput ->
                             scope.launch {
                                 isLoading = true
@@ -241,9 +235,6 @@ class MainActivity : ComponentActivity() {
                                 roomRepository.joinRoom(codeInput, displayName.ifBlank { "Guest" })
                                     .onSuccess { room -> activeRoomId = room.roomId }
                                     .onFailure { homeError = it.message ?: "Could not join room" }
-                                isLoading = false
-                            }
-                        }
                     )
                 } else {
                     val watchViewModel: WatchRoomViewModel = viewModel()
@@ -311,4 +302,4 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}git add . && git commit -m "Fix compilation errors across HomeScreen, MainActivity, ViewModel, Repository" && git push
+}
