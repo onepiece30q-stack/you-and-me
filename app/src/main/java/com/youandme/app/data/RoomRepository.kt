@@ -165,6 +165,8 @@ class RoomRepository(
         senderName: String,
         text: String,
         isReaction: Boolean = false,
+        isSticker: Boolean = false,
+        stickerTitle: String = "",
         replyTo: ChatMessage? = null
     ) {
         val uid = currentUid() ?: return
@@ -176,6 +178,8 @@ class RoomRepository(
             text = text.trim(),
             timestamp = System.currentTimeMillis(),
             isReaction = isReaction,
+            isSticker = isSticker,
+            stickerTitle = stickerTitle,
             replyToId = replyTo?.id ?: "",
             replyToSender = replyTo?.senderName ?: "",
             replyToText = replyTo?.text ?: ""

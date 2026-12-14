@@ -396,7 +396,13 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         val replyTarget = _uiState.value.replyingToMessage
         _uiState.update { it.copy(replyingToMessage = null) }
         viewModelScope.launch {
-            repository.sendMessage(roomId, senderName, text, isReaction, replyTarget = replyTarget)
+            repository.sendMessage(
+                roomId = roomId,
+                senderName = senderName,
+                text = text,
+                isReaction = isReaction,
+                replyTo = replyTarget
+            )
         }
     }
 

@@ -103,33 +103,33 @@ class MainActivity : ComponentActivity() {
                 }
 
                 val pairId = coupleProfile.couplePairId.ifBlank { "solo_${coupleProfile.uid}" }
-                val directMessages by (if (coupleProfile.uid.isNotBlank()) {
+                val directMessagesState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeDirectMessages(pairId).collectAsState(initial = emptyList())
                 } else {
-                    remember { mutableStateOf(emptyList()) }
-                })
-                val vaultNotes by (if (coupleProfile.uid.isNotBlank()) {
+                    remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
+                }
+                val directMessages by directMessagesState
+
+                val vaultNotesState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeVaultNotes(pairId).collectAsState(initial = emptyList())
                 } else {
-                    remember { mutableStateOf(emptyList()) }
-                })
-                val watchHistory by (if (coupleProfile.uid.isNotBlank()) {
+                    remember { mutableStateOf<List<VaultNote>>(emptyList()) }
+                }
+                val vaultNotes by vaultNotesState
+
+                val watchHistoryState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeWatchHistory(pairId).collectAsState(initial = emptyList())
                 } else {
-                    remember { mutableStateOf(emptyList()) }
-                })
-                val puzzleState by (if (coupleProfile.uid.isNotBlank()) {
+                    remember { mutableStateOf<List<WatchHistoryItem>>(emptyList()) }
+                }
+                val watchHistory by watchHistoryState
+
+                val puzzleStateFlow = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observePuzzleState(pairId).collectAsState(initial = PuzzleSessionState())
                 } else {
                     remember { mutableStateOf(PuzzleSessionState()) }
-                })
-
-                LaunchedEffect(deepLinkRoomCode) {
-                    if (!deepLinkRoomCode.isNullOrBlank() && activeRoomId == null) {
-                        isLoading = true
-                        roomRepository.joinRoom(deepLinkRoomCode, displayName.ifBlank { "Guest" })
-                            .onSuccess { activeRoomId = it.roomId }
-                            .onFailure { homeError = it.message }
+                }
+                val puzzleState by puzzleStateFlow
                         isLoading = false
                     }
                 }
@@ -311,4 +311,4 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
-}
+}git add . && git commit -m "Fix compilation errors across HomeScreen, MainActivity, ViewModel, Repository" && git push
