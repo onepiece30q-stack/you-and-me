@@ -1,290 +1,458 @@
-package com.youandme.app.data
+package com.youandme.app.ui
 
-import com.google.firebase.auth.FirebaseAuth
-import com.google.firebase.database.DataSnapshot
-import com.google.firebase.database.DatabaseError
-import com.google.firebase.database.FirebaseDatabase
-import com.google.firebase.database.ServerValue
-import com.google.firebase.database.ValueEventListener
-import com.youandme.app.model.ChatMessage
-import com.youandme.app.model.PlaybackSyncState
-import com.youandme.app.model.RoomData
-import com.youandme.app.model.VibeEvent
-import kotlinx.coroutines.channels.awaitClose
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.tasks.await
-import java.security.SecureRandom
+import android.app.Application
+import android.content.Intent
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.youandme.app.data.RoomRepository
+import com.youandme.app.model.*
+import com.youandme.app.streaming.WebRtcWatchClient
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.launch
 
-class RoomRepository(
-    private val auth: FirebaseAuth = FirebaseAuth.getInstance(),
-    private val db: FirebaseDatabase = FirebaseDatabase.getInstance()
-) {
-    private val roomsRef = db.getReference("rooms")
-    private val random = SecureRandom()
-    private val codeChars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
+data class WatchRoomUiState(
+    val room: RoomData? = null,
+    val isHost: Boolean = false,
+    val canControlPlayback: Boolean = false,
+    val currentUid: String = "",
+    val playbackState: PlaybackSyncState = PlaybackSyncState(),
+    val messages: List<ChatMessage> = emptyList(),
+    val floatingQueue: List<ChatMessage> = emptyList(),
+    val activeEmojiBursts: List<VibeEvent> = emptyList(),
+    val heartbeatPulseTrigger: Long = 0L,
+    val laughPulseTrigger: Long = 0L,
+    val subtleMessageVibrateTrigger: Long = 0L,
+    val replyingToMessage: ChatMessage? = null,
+    val welcomePartnerName: String? = null,
+    val partnerDisconnectedBanner: Boolean = false,
+    val errorMessage: String? = null,
+    val roomEnded: Boolean = false
+)
 
-    suspend fun ensureSignedIn(): Result<String> = runCatching {
-        val current = auth.currentUser
-        if (current != null) {
-            current.uid
-        } else {
-            val result = auth.signInAnonymously().await()
-            result.user?.uid ?: throw IllegalStateException("Authentication failed")
-        }
-    }
+class WatchRoomViewModel(application: Application) : AndroidViewModel(application) {
+    private val repository = RoomRepository()
 
-    fun currentUid(): String? = auth.currentUser?.uid
+    private val _uiState = MutableStateFlow(WatchRoomUiState())
+    val uiState: StateFlow<WatchRoomUiState> = _uiState.asStateFlow()
 
-    fun generateRoomCode(): String {
-        return (1..6)
-            .map { codeChars[random.nextInt(codeChars.length)] }
-            .joinToString("")
-    }
+    var webRtcClient: WebRtcWatchClient? = null
+        private set
 
-    suspend fun createRoom(hostName: String): Result<RoomData> = runCatching {
-        val uid = ensureSignedIn().getOrThrow()
-        var roomId = generateRoomCode()
+    private var roomJob: Job? = null
+    private var playbackJob: Job? = null
+    private var chatJob: Job? = null
+    private var vibeJob: Job? = null
+    private var sequenceCounter = 0L
+    private var lastSeenMessageId: String? = null
+    private var lastSeenVibeId: String? = null
+    private var wasGuestOnline = false
+    private var welcomedGuestUid: String? = null
 
-        var attempts = 0
-        while (roomsRef.child(roomId).get().await().exists() && attempts < 5) {
-            roomId = generateRoomCode()
-            attempts++
-        }
+    fun initializeRoom(roomId: String, overlayPrefs: OverlayPreferences) {
+        val uid = repository.currentUid() ?: return
+        _uiState.update { it.copy(currentUid = uid, roomEnded = false, errorMessage = null) }
 
-        val cleanName = hostName.trim().ifEmpty { "Host" }
-        val room = RoomData(
-            roomId = roomId,
-            hostUid = uid,
-            hostName = cleanName,
-            leaderUid = uid,
-            hostOnline = true,
-            createdAt = System.currentTimeMillis(),
-            active = true
-        )
+        roomJob?.cancel()
+        roomJob = viewModelScope.launch {
+            repository.observeRoom(roomId).collect { room ->
+                if (room == null) return@collect
+                val isHost = room.hostUid == uid
+                val effectiveLeader = room.leaderUid.ifBlank { room.hostUid }
+                val canControl = (effectiveLeader == uid) || isHost
 
-        val roomRef = roomsRef.child(roomId)
-        roomRef.setValue(room).await()
-        roomRef.child("hostOnline").onDisconnect().setValue(false)
-        room
-    }
+                if (room.guestOnline && !room.guestUid.isNullOrBlank() && room.guestUid != welcomedGuestUid) {
+                    welcomedGuestUid = room.guestUid
+                    val partnerDisplayName = room.guestName?.ifBlank { "Your Partner" } ?: "Your Partner"
+                    triggerPartnerWelcome(partnerDisplayName)
+                }
 
-    suspend fun joinRoom(rawCode: String, guestName: String): Result<RoomData> = runCatching {
-        val uid = ensureSignedIn().getOrThrow()
-        val roomId = extractRoomCode(rawCode)
-        require(roomId.length == 6) { "Please enter a valid 6-character room code." }
+                if (isHost && wasGuestOnline && !room.guestOnline && _uiState.value.playbackState.isPlaying) {
+                    webRtcClient?.pauseLocalStream()
+                    syncPlaybackCommand(
+                        roomId = room.roomId,
+                        isPlaying = false,
+                        positionMs = _uiState.value.playbackState.positionMs,
+                        durationMs = _uiState.value.playbackState.durationMs,
+                        action = "PAUSE"
+                    )
+                }
+                wasGuestOnline = room.guestOnline
 
-        val roomRef = roomsRef.child(roomId)
-        val snapshot = roomRef.get().await()
-        if (!snapshot.exists()) {
-            throw IllegalArgumentException("Room not found. Check the code or link and try again.")
-        }
+                if (webRtcClient == null) {
+                    webRtcClient = WebRtcWatchClient(
+                        context = getApplication(),
+                        roomId = roomId,
+                        isHost = isHost,
+                        onLocalPlaybackProgress = { pos, dur, playing ->
+                            if (isHost) {
+                                val currentPlayState = _uiState.value.playbackState.isPlaying
+                                if (currentPlayState == playing) {
+                                    syncPlaybackCommand(roomId, currentPlayState, pos, dur, "HEARTBEAT")
+                                }
+                            }
+                        },
+                        onStreamError = { err ->
+                            _uiState.update { it.copy(errorMessage = err) }
+                        }
+                    ).also { it.startSession() }
+                }
 
-        val room = snapshot.getValue(RoomData::class.java)
-            ?: throw IllegalStateException("Corrupted room state.")
-
-        if (!room.active) {
-            throw IllegalStateException("This watch room has already ended.")
-        }
-
-        if (room.hostUid == uid) {
-            roomRef.child("hostOnline").setValue(true).await()
-            roomRef.child("hostOnline").onDisconnect().setValue(false)
-            return@runCatching room.copy(hostOnline = true)
-        }
-
-        if (room.guestUid != null && room.guestUid != uid) {
-            throw IllegalStateException("This private room already has two participants.")
-        }
-
-        val cleanGuestName = guestName.trim().ifEmpty { "Guest" }
-        val updates = mapOf(
-            "guestUid" to uid,
-            "guestName" to cleanGuestName,
-            "guestOnline" to true
-        )
-        roomRef.updateChildren(updates).await()
-        roomRef.child("guestOnline").onDisconnect().setValue(false)
-
-        room.copy(guestUid = uid, guestName = cleanGuestName, guestOnline = true)
-    }
-
-    suspend fun transferLeadership(roomId: String, newLeaderUid: String) {
-        if (newLeaderUid.isBlank()) return
-        roomsRef.child(roomId).child("leaderUid").setValue(newLeaderUid).await()
-    }
-
-    fun observeRoom(roomId: String): Flow<RoomData?> = callbackFlow {
-        val ref = roomsRef.child(roomId)
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                trySend(snapshot.getValue(RoomData::class.java))
-            }
-
-            override fun onCancelled(error: DatabaseError) {
-                close(error.toException())
+                _uiState.update {
+                    it.copy(
+                        room = room,
+                        isHost = isHost,
+                        canControlPlayback = canControl,
+                        partnerDisconnectedBanner = room.guestUid != null && !room.guestOnline,
+                        roomEnded = !room.active
+                    )
+                }
             }
         }
-        ref.addValueEventListener(listener)
-        awaitClose { ref.removeEventListener(listener) }
-    }
 
-    suspend fun updatePlaybackState(roomId: String, state: PlaybackSyncState) {
-        val map = mapOf(
-            "isPlaying" to state.isPlaying,
-            "positionMs" to state.positionMs,
-            "durationMs" to state.durationMs,
-            "playbackSpeed" to state.playbackSpeed,
-            "isBuffering" to state.isBuffering,
-            "sequenceNumber" to state.sequenceNumber,
-            "updatedAtServerMs" to ServerValue.TIMESTAMP,
-            "updatedByUid" to state.updatedByUid,
-            "action" to state.action
-        )
-        roomsRef.child(roomId).child("playback").setValue(map).await()
-    }
-
-    fun observePlaybackState(roomId: String): Flow<PlaybackSyncState> = callbackFlow {
-        val ref = roomsRef.child(roomId).child("playback")
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val state = snapshot.getValue(PlaybackSyncState::class.java)
-                if (state != null) trySend(state)
-            }
-
-            override fun onCancelled(error: DatabaseError) {
-                close(error.toException())
+        playbackJob?.cancel()
+        playbackJob = viewModelScope.launch {
+            repository.observePlaybackState(roomId).collect { remotePlayback ->
+                val state = _uiState.value
+                if (remotePlayback.updatedByUid == uid && remotePlayback.sequenceNumber < sequenceCounter) {
+                    return@collect
+                }
+                if (state.isHost && remotePlayback.updatedByUid != uid && remotePlayback.action != "HEARTBEAT") {
+                    when (remotePlayback.action) {
+                        "PLAY" -> webRtcClient?.playLocalStream()
+                        "PAUSE", "STOP" -> webRtcClient?.pauseLocalStream()
+                        "SEEK" -> webRtcClient?.seekLocalStream(remotePlayback.positionMs)
+                    }
+                }
+                _uiState.update { it.copy(playbackState = remotePlayback) }
             }
         }
-        ref.addValueEventListener(listener)
-        awaitClose { ref.removeEventListener(listener) }
+
+        chatJob?.cancel()
+        chatJob = viewModelScope.launch {
+            repository.observeMessages(roomId).collect { msgs ->
+                val newest = msgs.lastOrNull()
+                if (
+                    newest != null &&
+                    newest.id != lastSeenMessageId &&
+                    newest.senderUid != uid
+                ) {
+                    lastSeenMessageId = newest.id
+                    if (!newest.isReaction) {
+                        _uiState.update { it.copy(subtleMessageVibrateTrigger = System.currentTimeMillis()) }
+                    }
+                    if (overlayPrefs.enabled) {
+                        enqueueFloatingMessage(newest, overlayPrefs.durationSeconds)
+                    }
+                } else if (newest != null) {
+                    lastSeenMessageId = newest.id
+                }
+                _uiState.update { it.copy(messages = msgs) }
+            }
+        }
+
+        vibeJob?.cancel()
+        vibeJob = viewModelScope.launch {
+            repository.observeVibes(roomId).collect { vibe ->
+                if (vibe.id != lastSeenVibeId) {
+                    lastSeenVibeId = vibe.id
+                    if (vibe.type == "HEARTBEAT" && vibe.senderUid != uid) {
+                        _uiState.update { it.copy(heartbeatPulseTrigger = System.currentTimeMillis()) }
+                    } else if (vibe.type == "EMOJI_BURST") {
+                        triggerEmojiBurst(vibe)
+                        if (vibe.emoji == "😂" || vibe.emoji == "🤣") {
+                            _uiState.update { it.copy(laughPulseTrigger = System.currentTimeMillis()) }
+                        } else if (vibe.emoji == "❤️" || vibe.emoji == "😍" || vibe.emoji == "💓") {
+                            _uiState.update { it.copy(heartbeatPulseTrigger = System.currentTimeMillis()) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    suspend fun sendMessage(
-        roomId: String,
+    private fun triggerPartnerWelcome(name: String) {
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    welcomePartnerName = name,
+                    heartbeatPulseTrigger = System.currentTimeMillis()
+                )
+            }
+            delay(4500L)
+            _uiState.update { it.copy(welcomePartnerName = null) }
+        }
+    }
+
+    fun dismissWelcomeBanner() {
+        _uiState.update { it.copy(welcomePartnerName = null) }
+    }
+
+    private fun triggerEmojiBurst(vibe: VibeEvent) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(activeEmojiBursts = (it.activeEmojiBursts + vibe).takeLast(12)) }
+            delay(2600L)
+            _uiState.update { it.copy(activeEmojiBursts = it.activeEmojiBursts.filterNot { item -> item.id == vibe.id }) }
+        }
+    }
+
+    private fun enqueueFloatingMessage(message: ChatMessage, durationSeconds: Int) {
+        viewModelScope.launch {
+            _uiState.update { state ->
+                val updated = (state.floatingQueue + message).takeLast(3)
+                state.copy(floatingQueue = updated)
+            }
+            delay(durationSeconds * 1000L)
+            _uiState.update { state ->
+                state.copy(floatingQueue = state.floatingQueue.filterNot { it.id == message.id })
+            }
+        }
+    }
+
+    fun transferLeadership(toPartner: Boolean) {
+        val room = _uiState.value.room ?: return
+        if (!_uiState.value.isHost) return
+        val targetUid = if (toPartner) (room.guestUid ?: return) else room.hostUid
+        viewModelScope.launch {
+            repository.transferLeadership(room.roomId, targetUid)
+        }
+    }
+
+    fun sendHeartbeat(senderName: String) {
+        val roomId = _uiState.value.room?.roomId ?: return
+        viewModelScope.launch {
+            repository.sendVibe(roomId, senderName, "HEARTBEAT", "💓")
+        }
+    }
+
+    fun sendFloatingEmoji(emoji: String, senderName: String) {
+        val roomId = _uiState.value.room?.roomId ?: return
+        viewModelScope.launch {
+            repository.sendVibe(roomId, senderName, "EMOJI_BURST", emoji.ifBlank { "❤️" })
+        }
+    }
+
+    fun sendSticker(
+        stickerEmoji: String,
+        stickerTitle: String,
         senderName: String,
-        text: String,
-        isReaction: Boolean = false,
-        isSticker: Boolean = false,
-        stickerTitle: String = "",
-        stickerImageBase64: String = "",
-        replyTo: ChatMessage? = null
+        stickerImageBase64: String = ""
     ) {
-        val uid = currentUid() ?: return
-        val msgRef = roomsRef.child(roomId).child("messages").push()
-        val msg = ChatMessage(
-            id = msgRef.key ?: return,
-            senderUid = uid,
-            senderName = senderName,
-            text = text.trim(),
-            timestamp = System.currentTimeMillis(),
-            isReaction = isReaction,
-            isSticker = isSticker,
-            stickerTitle = stickerTitle,
-            stickerImageBase64 = stickerImageBase64,
-            replyToId = replyTo?.id ?: "",
-            replyToSender = replyTo?.senderName ?: "",
-            replyToText = replyTo?.text ?: ""
-        )
-        msgRef.setValue(msg).await()
-    }
-
-    suspend fun reactToMessage(roomId: String, messageId: String, emoji: String) {
-        val uid = currentUid() ?: return
-        roomsRef.child(roomId)
-            .child("messages")
-            .child(messageId)
-            .child("reactions")
-            .child(uid)
-            .setValue(emoji)
-            .await()
-    }
-
-    fun observeMessages(roomId: String): Flow<List<ChatMessage>> = callbackFlow {
-        val ref = roomsRef.child(roomId).child("messages").limitToLast(150)
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val list = snapshot.children.mapNotNull { it.getValue(ChatMessage::class.java) }
-                trySend(list)
-            }
-
-            override fun onCancelled(error: DatabaseError) {
-                close(error.toException())
-            }
+        val roomId = _uiState.value.room?.roomId ?: return
+        viewModelScope.launch {
+            repository.sendVibe(roomId, senderName, "EMOJI_BURST", stickerEmoji.ifBlank { "💖" })
+            repository.sendMessage(
+                roomId = roomId,
+                senderName = senderName,
+                text = stickerEmoji.ifBlank { "Sticker" },
+                isReaction = false,
+                isSticker = true,
+                stickerTitle = stickerTitle,
+                stickerImageBase64 = stickerImageBase64
+            )
         }
-        ref.addValueEventListener(listener)
-        awaitClose { ref.removeEventListener(listener) }
     }
 
-    suspend fun sendVibe(roomId: String, senderName: String, type: String, emoji: String) {
-        val uid = currentUid() ?: return
-        val vibeRef = roomsRef.child(roomId).child("vibes").push()
-        val vibe = VibeEvent(
-            id = vibeRef.key ?: return,
-            senderUid = uid,
-            senderName = senderName,
-            type = type,
-            emoji = emoji,
-            timestamp = System.currentTimeMillis()
-        )
-        vibeRef.setValue(vibe).await()
-    }
-
-    fun observeVibes(roomId: String): Flow<VibeEvent> = callbackFlow {
-        val ref = roomsRef.child(roomId).child("vibes").limitToLast(1)
-        val listener = object : ValueEventListener {
-            override fun onDataChange(snapshot: DataSnapshot) {
-                val last = snapshot.children.lastOrNull()?.getValue(VibeEvent::class.java)
-                if (last != null) trySend(last)
-            }
-
-            override fun onCancelled(error: DatabaseError) {}
+    fun startReelsScreenShare(permissionData: Intent) {
+        val room = _uiState.value.room ?: return
+        if (!_uiState.value.isHost) return
+        webRtcClient?.startScreenShare(permissionData)
+        viewModelScope.launch {
+            repository.updateRoomMediaMetadata(
+                roomId = room.roomId,
+                sourceType = VideoSourceType.REELS_SCREEN_SHARE.name,
+                title = "Reels Together • Live Screen",
+                durationMs = 0L
+            )
+            syncPlaybackCommand(room.roomId, isPlaying = true, positionMs = 0L, durationMs = 0L, action = "PLAY")
         }
-        ref.addValueEventListener(listener)
-        awaitClose { ref.removeEventListener(listener) }
     }
 
-    suspend fun updateRoomMediaMetadata(
+    fun selectLocalVideo(uri: Uri) {
+        val room = _uiState.value.room ?: return
+        if (!_uiState.value.isHost) return
+
+        val meta = webRtcClient?.startLocalFileStream(uri) ?: return
+        viewModelScope.launch {
+            repository.updateRoomMediaMetadata(
+                roomId = room.roomId,
+                sourceType = VideoSourceType.LOCAL_STREAM.name,
+                title = meta.title,
+                durationMs = meta.durationMs
+            )
+            syncPlaybackCommand(room.roomId, isPlaying = true, positionMs = 0L, durationMs = meta.durationMs, action = "PLAY")
+        }
+    }
+
+    fun selectOnlineVideoUrl(url: String) {
+        val room = _uiState.value.room ?: return
+        if (!_uiState.value.isHost) return
+
+        val trimmed = url.trim()
+        if (!isSupportedDirectVideoUrl(trimmed)) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "Unsupported URL. Please enter a direct MP4, WebM, or HLS (.m3u8) video link."
+                )
+            }
+            return
+        }
+
+        webRtcClient?.pauseLocalStream()
+        viewModelScope.launch {
+            repository.updateRoomMediaMetadata(
+                roomId = room.roomId,
+                sourceType = VideoSourceType.ONLINE_URL.name,
+                title = trimmed.substringAfterLast('/').substringBefore('?').ifEmpty { "Online Video" },
+                onlineUrl = trimmed,
+                durationMs = 0L
+            )
+            syncPlaybackCommand(room.roomId, isPlaying = true, positionMs = 0L, durationMs = 0L, action = "PLAY")
+        }
+    }
+
+    fun togglePlayPause() {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (!state.canControlPlayback) return
+
+        val targetPlay = !state.playbackState.isPlaying
+        if (state.isHost && room.sourceType == VideoSourceType.LOCAL_STREAM.name) {
+            if (targetPlay) webRtcClient?.playLocalStream() else webRtcClient?.pauseLocalStream()
+        }
+        syncPlaybackCommand(
+            roomId = room.roomId,
+            isPlaying = targetPlay,
+            positionMs = state.playbackState.positionMs,
+            durationMs = state.playbackState.durationMs,
+            action = if (targetPlay) "PLAY" else "PAUSE"
+        )
+    }
+
+    fun seekTo(positionMs: Long) {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (!state.canControlPlayback) return
+
+        val clamped = positionMs.coerceAtLeast(0L)
+        if (state.isHost && room.sourceType == VideoSourceType.LOCAL_STREAM.name) {
+            webRtcClient?.seekLocalStream(clamped)
+        }
+        syncPlaybackCommand(
+            roomId = room.roomId,
+            isPlaying = state.playbackState.isPlaying,
+            positionMs = clamped,
+            durationMs = state.playbackState.durationMs,
+            action = "SEEK"
+        )
+    }
+
+    fun stopPlayback() {
+        val state = _uiState.value
+        val room = state.room ?: return
+        if (!state.canControlPlayback) return
+
+        if (state.isHost) {
+            webRtcClient?.stopScreenShare()
+            webRtcClient?.pauseLocalStream()
+            webRtcClient?.seekLocalStream(0L)
+        }
+        syncPlaybackCommand(
+            roomId = room.roomId,
+            isPlaying = false,
+            positionMs = 0L,
+            durationMs = state.playbackState.durationMs,
+            action = "STOP"
+        )
+    }
+
+    private fun syncPlaybackCommand(
         roomId: String,
-        sourceType: String,
-        title: String,
-        onlineUrl: String = "",
-        durationMs: Long = 0L
+        isPlaying: Boolean,
+        positionMs: Long,
+        durationMs: Long,
+        action: String
     ) {
-        val updates = mapOf(
-            "sourceType" to sourceType,
-            "videoTitle" to title,
-            "onlineUrl" to onlineUrl,
-            "durationMs" to durationMs
+        val uid = _uiState.value.currentUid
+        sequenceCounter++
+        val sync = PlaybackSyncState(
+            isPlaying = isPlaying,
+            positionMs = positionMs,
+            durationMs = durationMs,
+            sequenceNumber = sequenceCounter,
+            updatedByUid = uid,
+            action = action
         )
-        roomsRef.child(roomId).updateChildren(updates).await()
-    }
-
-    suspend fun leaveOrEndRoom(roomId: String, isHost: Boolean) {
-        val roomRef = roomsRef.child(roomId)
-        if (isHost) {
-            roomRef.updateChildren(
-                mapOf(
-                    "active" to false,
-                    "hostOnline" to false
-                )
-            ).await()
-        } else {
-            roomRef.updateChildren(
-                mapOf(
-                    "guestOnline" to false
-                )
-            ).await()
+        _uiState.update { it.copy(playbackState = sync) }
+        viewModelScope.launch {
+            repository.updatePlaybackState(roomId, sync)
         }
     }
 
-    companion object {
-        fun extractRoomCode(input: String): String {
-            val trimmed = input.trim().uppercase()
-            if (trimmed.contains("JOIN/")) {
-                return trimmed.substringAfterLast("JOIN/").filter { it.isLetterOrDigit() }.take(6)
+    fun setReplyingTo(message: ChatMessage?) {
+        _uiState.update { it.copy(replyingToMessage = message) }
+    }
+
+    fun sendChatMessage(text: String, senderName: String, isReaction: Boolean = false) {
+        val roomId = _uiState.value.room?.roomId ?: return
+        if (text.isBlank()) return
+        val replyTarget = _uiState.value.replyingToMessage
+        _uiState.update { it.copy(replyingToMessage = null) }
+        viewModelScope.launch {
+            repository.sendMessage(
+                roomId = roomId,
+                senderName = senderName,
+                text = text,
+                isReaction = isReaction,
+                replyTo = replyTarget
+            )
+        }
+    }
+
+    fun reactToMessage(messageId: String, emoji: String) {
+        val roomId = _uiState.value.room?.roomId ?: return
+        viewModelScope.launch {
+            repository.reactToMessage(roomId, messageId, emoji)
+        }
+    }
+
+    fun clearError() {
+        _uiState.update { it.copy(errorMessage = null) }
+    }
+
+    fun leaveRoom(onComplete: () -> Unit) {
+        val state = _uiState.value
+        val roomId = state.room?.roomId
+        viewModelScope.launch {
+            if (roomId != null) {
+                runCatching { repository.leaveOrEndRoom(roomId, state.isHost) }
             }
-            return trimmed.filter { it.isLetterOrDigit() }.take(6)
+            cleanup()
+            onComplete()
         }
+    }
+
+    private fun cleanup() {
+        roomJob?.cancel()
+        playbackJob?.cancel()
+        chatJob?.cancel()
+        vibeJob?.cancel()
+        webRtcClient?.release()
+        webRtcClient = null
+    }
+
+    override fun onCleared() {
+        cleanup()
+        super.onCleared()
+    }
+
+    private fun isSupportedDirectVideoUrl(url: String): Boolean {
+        if (!url.startsWith("https://") && !url.startsWith("http://")) return false
+        val lower = url.lowercase()
+        val blockedDomains = listOf("netflix.com", "primevideo.com", "hotstar.com", "disneyplus.com")
+        if (blockedDomains.any { lower.contains(it) }) return false
+        return lower.contains(".mp4") || lower.contains(".m3u8") || lower.contains(".webm") || lower.contains(".mpd")
     }
 }
