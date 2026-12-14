@@ -596,9 +596,11 @@ fun WatchRoomScreen(
 
                 if (isFullScreen && showFullScreenChatDrawer && !isInPipMode) {
                     val activeReply = uiState.replyingToMessage
+                    val currentMessages = uiState.messages
+                    val currentUserId = uiState.currentUid
                     ChatPanel(
-                        messages = uiState.messages,
-                        currentUid = uiState.currentUid,
+                        messages = currentMessages,
+                        currentUid = currentUserId,
                         chatTheme = chatTheme,
                         onChangeChatTheme = onChangeChatTheme,
                         chatWallpaperUri = chatWallpaperUri,
@@ -705,9 +707,11 @@ fun WatchRoomScreen(
                 }
 
                 val bottomReply = uiState.replyingToMessage
+                val bottomMessages = uiState.messages
+                val bottomUserId = uiState.currentUid
                 ChatPanel(
-                    messages = uiState.messages,
-                    currentUid = uiState.currentUid,
+                    messages = bottomMessages,
+                    currentUid = bottomUserId,
                     chatTheme = chatTheme,
                     onChangeChatTheme = onChangeChatTheme,
                     chatWallpaperUri = chatWallpaperUri,
