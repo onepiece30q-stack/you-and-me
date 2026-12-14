@@ -122,7 +122,6 @@ fun WatchRoomScreen(
         val data = result.data
         if (result.resultCode == Activity.RESULT_OK && data != null) {
             onStartReelsScreenShare(data)
-            // Enter PiP automatically so you can open Instagram Reels / Shorts while streaming + seeing floating chat!
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 val params = PictureInPictureParams.Builder()
                     .setAspectRatio(Rational(9, 16))
@@ -220,7 +219,6 @@ fun WatchRoomScreen(
 
     Box(modifier = Modifier.fillMaxSize().background(NavyBackground)) {
         Column(modifier = Modifier.fillMaxSize()) {
-            // Top Room Bar
             if (!isFullScreen && !isInPipMode && room != null) {
                 Row(
                     modifier = Modifier
@@ -315,7 +313,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Video Player Container
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -411,7 +408,6 @@ fun WatchRoomScreen(
                     }
                 }
 
-                // Floating Vibe Overlay
                 if (!isInPipMode) {
                     FloatingVibeOverlay(
                         emojiBursts = uiState.activeEmojiBursts,
@@ -420,7 +416,6 @@ fun WatchRoomScreen(
                     )
                 }
 
-                // Floating Chat Overlay in Fullscreen OR PiP Reels Mode!
                 if (isFullScreen || isInPipMode) {
                     FloatingChatOverlay(
                         floatingMessages = uiState.floatingQueue,
@@ -444,7 +439,6 @@ fun WatchRoomScreen(
                     }
                 }
 
-                // Top-layer Interactive Controls (Play/Pause/Seek always clickable!)
                 if (isScreenLocked && !isInPipMode) {
                     if (showControlsOverlay) {
                         IconButton(
@@ -623,7 +617,6 @@ fun WatchRoomScreen(
                 }
             }
 
-            // Bottom Media Source Controls (Movie, URL, or Reels Screen Share!)
             if (!isFullScreen && !isInPipMode) {
                 if (uiState.isHost) {
                     Row(
@@ -679,7 +672,6 @@ fun WatchRoomScreen(
                     }
                 }
 
-                // Quick Reaction & Vibe Strip
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -731,14 +723,13 @@ fun WatchRoomScreen(
             }
         }
 
-        // Grand Partner Welcome Celebration Banner!
+        val welcomePartner = uiState.welcomePartnerName
         AnimatedVisibility(
-            visible = uiState.welcomePartnerName != null && !isInPipMode,
+            visible = welcomePartner != null && !isInPipMode,
             enter = scaleIn() + fadeIn(),
             exit = scaleOut() + fadeOut(),
             modifier = Modifier.align(Alignment.Center).padding(24.dp)
         ) {
-            val welcomeName = uiState.welcomePartnerName ?: ""
             Surface(
                 shape = RoundedCornerShape(28.dp),
                 color = NavySurface,
@@ -773,7 +764,7 @@ fun WatchRoomScreen(
                     )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
-                        text = welcomeName,
+                        text = welcomePartner.orEmpty(),
                         fontSize = 32.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color.White,
