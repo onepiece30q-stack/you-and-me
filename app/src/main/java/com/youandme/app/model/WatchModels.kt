@@ -26,9 +26,12 @@ data class CoupleProfile(
     val uid: String = "",
     val name: String = "",
     val bio: String = "",
+    val photoBase64: String = "",
     val linkCode: String = "",
     val partnerUid: String = "",
     val partnerName: String = "",
+    val partnerPhotoBase64: String = "",
+    val partnerBio: String = "",
     val couplePairId: String = "",
     val online: Boolean = true,
     val lastSeen: Long = 0L
@@ -48,7 +51,7 @@ data class VaultMediaItem(
     val id: String = "",
     val authorUid: String = "",
     val authorName: String = "",
-    val mediaType: String = "PHOTO", // "PHOTO" or "VIDEO"
+    val mediaType: String = "PHOTO",
     val caption: String = "",
     val base64Data: String = "",
     val mimeType: String = "image/jpeg",
@@ -68,8 +71,8 @@ data class PuzzleSessionState(
     val customImageBase64: String = "",
     val gridSize: Int = 3,
     val solvedIndices: List<Int> = emptyList(),
-    val pieceContributors: Map<String, String> = emptyMap(), // pieceIndex -> playerName
-    val playerScores: Map<String, Int> = emptyMap(), // playerName -> piecesPlacedCount
+    val pieceContributors: Map<String, String> = emptyMap(),
+    val playerScores: Map<String, Int> = emptyMap(),
     val lastMovedBy: String = "",
     val updatedAt: Long = 0L
 )
