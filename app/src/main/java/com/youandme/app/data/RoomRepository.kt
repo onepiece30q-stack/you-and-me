@@ -144,6 +144,11 @@ class RoomRepository(
         roomsRef.child(roomId).child("playback").setValue(map).await()
     }
 
+    suspend fun updatePlaybackPosition(roomId: String, positionMs: Long, durationMs: Long) {
+        val updates = mapOf<String, Any>("positionMs" to positionMs, "durationMs" to durationMs)
+        roomsRef.child(roomId).child("playback").updateChildren(updates).await()
+    }
+
     fun observePlaybackState(roomId: String): Flow<PlaybackSyncState> = callbackFlow {
         val ref = roomsRef.child(roomId).child("playback")
         val listener = object : ValueEventListener {
