@@ -46,6 +46,7 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
     private var chatJob: Job? = null
     private var vibeJob: Job? = null
     private var sequenceCounter = 0L
+    private var lastAppliedCommand = ""
     private var lastSeenMessageId: String? = null
     private var lastSeenVibeId: String? = null
     private var wasGuestOnline = false
@@ -90,7 +91,9 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                             if (isHost) {
                                 val currentPlayState = _uiState.value.playbackState.isPlaying
                                 if (currentPlayState == playing) {
-                                    syncPlaybackCommand(roomId, currentPlayState, pos, dur, "HEARTBEAT")
+                                    viewModelScope.launch {
+                                        repository.updatePlaybackPosition(roomId, pos, dur)
+                                    }
                                 }
                             }
                         },
@@ -119,7 +122,9 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                 if (remotePlayback.updatedByUid == uid && remotePlayback.sequenceNumber < sequenceCounter) {
                     return@collect
                 }
-                if (state.isHost && remotePlayback.updatedByUid != uid && remotePlayback.action != "HEARTBEAT") {
+                val command = "${remotePlayback.updatedByUid}:${remotePlayback.sequenceNumber}:${remotePlayback.action}"
+                if (state.isHost && remotePlayback.updatedByUid != uid && command != lastAppliedCommand) {
+                    lastAppliedCommand = command
                     when (remotePlayback.action) {
                         "PLAY" -> webRtcClient?.playLocalStream()
                         "PAUSE", "STOP" -> webRtcClient?.pauseLocalStream()
@@ -258,7 +263,11 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
     fun startReelsScreenShare(permissionData: Intent) {
         val room = _uiState.value.room ?: return
         if (!_uiState.value.isHost) return
-        webRtcClient?.startScreenShare(permissionData)
+        val started = runCatching { webRtcClient?.startScreenShare(permissionData) }
+        if (started.isFailure) {
+            _uiState.update { it.copy(errorMessage = "Screen share start nahi hua: ${started.exceptionOrNull()?.message}") }
+            return
+        }
         viewModelScope.launch {
             repository.updateRoomMediaMetadata(
                 roomId = room.roomId,
@@ -274,7 +283,9 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         val room = _uiState.value.room ?: return
         if (!_uiState.value.isHost) return
 
-        val meta = webRtcClient?.startLocalFileStream(uri) ?: return
+        val meta = runCatching { webRtcClient?.startLocalFileStream(uri) }
+            .onFailure { _uiState.update { s -> s.copy(errorMessage = "Ye video file nahi chal payi") } }
+            .getOrNull() ?: return
         viewModelScope.launch {
             repository.updateRoomMediaMetadata(
                 roomId = room.roomId,
