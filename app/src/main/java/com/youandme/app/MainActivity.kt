@@ -74,6 +74,9 @@ class MainActivity : ComponentActivity() {
                             .getOrDefault(ChatThemeStyle.MIDNIGHT_ROMANCE)
                     )
                 }
+                var chatWallpaperUri by remember {
+                    mutableStateOf(prefs.getString("chat_wallpaper_uri", null))
+                }
                 var overlayPrefs by remember {
                     mutableStateOf(
                         OverlayPreferences(
@@ -115,6 +118,13 @@ class MainActivity : ComponentActivity() {
                     remember { mutableStateOf<List<VaultNote>>(emptyList()) }
                 }
                 val vaultNotes by vaultNotesState
+
+                val vaultMediaState = if (coupleProfile.uid.isNotBlank()) {
+                    hubRepository.observeVaultMedia(pairId).collectAsState(initial = emptyList())
+                } else {
+                    remember { mutableStateOf<List<VaultMediaItem>>(emptyList()) }
+                }
+                val vaultMedia by vaultMediaState
 
                 val watchHistoryState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeWatchHistory(pairId).collectAsState(initial = emptyList())
@@ -160,28 +170,21 @@ class MainActivity : ComponentActivity() {
                             chatTheme = newTheme
                             prefs.edit().putString("chat_theme", newTheme.name).apply()
                         },
+                        chatWallpaperUri = chatWallpaperUri,
+                        onChangeChatWallpaper = { newWallUri ->
+                            chatWallpaperUri = newWallUri
+                            prefs.edit().putString("chat_wallpaper_uri", newWallUri).apply()
+                        },
                         overlayPrefs = overlayPrefs,
-                        onOverlayPrefsChange = { newPrefs ->
-                            overlayPrefs = newPrefs
-                            prefs.edit()
-                                .putBoolean("overlay_enabled", newPrefs.enabled)
-                                .putInt("overlay_duration", newPrefs.durationSeconds)
-                                .apply()
-                        },
-                        directMessages = directMessages,
-                        onSendDirectMessage = { text ->
-                            scope.launch {
-                                hubRepository.sendDirectMessage(pairId, displayName.ifBlank { "Me" }, text)
-                            }
-                        },
-                        onSendDirectSticker = { art, label ->
+                        onSendDirectSticker = { art, label, imgBase64 ->
                             scope.launch {
                                 hubRepository.sendDirectMessage(
                                     pairId = pairId,
                                     senderName = displayName.ifBlank { "Me" },
                                     text = art,
                                     isSticker = true,
-                                    stickerTitle = label
+                                    stickerTitle = label,
+                                    stickerImageBase64 = imgBase64
                                 )
                             }
                         },
@@ -194,6 +197,19 @@ class MainActivity : ComponentActivity() {
                         onAddVaultNote = { title, body, dateLabel ->
                             scope.launch {
                                 hubRepository.addVaultNote(pairId, displayName.ifBlank { "Me" }, title, body, dateLabel)
+                            }
+                        },
+                        vaultMedia = vaultMedia,
+                        onAddVaultMedia = { mediaType, caption, base64Data, mimeType ->
+                            scope.launch {
+                                hubRepository.addVaultMedia(
+                                    pairId = pairId,
+                                    authorName = displayName.ifBlank { "Me" },
+                                    mediaType = mediaType,
+                                    caption = caption,
+                                    base64Data = base64Data,
+                                    mimeType = mimeType
+                                )
                             }
                         },
                         watchHistory = watchHistory,
@@ -220,10 +236,12 @@ class MainActivity : ComponentActivity() {
                                 homeError = null
                                 roomRepository.createRoom(displayName.ifBlank { "Host" })
                                     .onSuccess { room ->
-                                        ContextCompat.startForegroundService(
-                                            this@MainActivity,
-                                            Intent(this@MainActivity, HostStreamForegroundService::class.java)
-                                        )
+                                        runCatching {
+                                            ContextCompat.startForegroundService(
+                                                this@MainActivity,
+                                                Intent(this@MainActivity, HostStreamForegroundService::class.java)
+                                            )
+                                        }
                                         activeRoomId = room.roomId
                                     }
                                     .onFailure { homeError = it.message ?: "Failed to create room" }
@@ -277,6 +295,11 @@ class MainActivity : ComponentActivity() {
                             chatTheme = newTheme
                             prefs.edit().putString("chat_theme", newTheme.name).apply()
                         },
+                        chatWallpaperUri = chatWallpaperUri,
+                        onChangeChatWallpaper = { newWallUri ->
+                            chatWallpaperUri = newWallUri
+                            prefs.edit().putString("chat_wallpaper_uri", newWallUri).apply()
+                        },
                         activeVideoTrack = videoTrack,
                         connectionState = connState,
                         eglBaseContext = client?.eglBase?.eglBaseContext,
@@ -290,7 +313,7 @@ class MainActivity : ComponentActivity() {
                         onTransferLeadership = { toPartner -> watchViewModel.transferLeadership(toPartner) },
                         onSendHeartbeat = { watchViewModel.sendHeartbeat(effectiveSender) },
                         onSendFloatingEmoji = { emoji -> watchViewModel.sendFloatingEmoji(emoji, effectiveSender) },
-                        onSendSticker = { emoji, label -> watchViewModel.sendSticker(emoji, label, effectiveSender) },
+                        onSendSticker = { emoji, label, imgB64 -> watchViewModel.sendSticker(emoji, label, effectiveSender, imgB64) },
                         onSetReplyingTo = { msg -> watchViewModel.setReplyingTo(msg) },
                         onReactToMessage = { msgId, emoji -> watchViewModel.reactToMessage(msgId, emoji) },
                         onSendMessage = { text -> watchViewModel.sendChatMessage(text, effectiveSender) },

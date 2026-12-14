@@ -10,49 +10,32 @@ import android.net.Uri
 import android.util.Base64
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxHeight
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AddPhotoAlternate
+import androidx.compose.material.icons.rounded.EmojiEvents
 import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material3.Button
-import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.FilterChip
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.LinearProgressIndicator
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -60,18 +43,16 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.youandme.app.model.PuzzleSessionState
-import com.youandme.app.ui.theme.AccentPink
-import com.youandme.app.ui.theme.NavyBackground
-import com.youandme.app.ui.theme.NavySurface
-import com.youandme.app.ui.theme.NavySurfaceElevated
-import com.youandme.app.ui.theme.SecondaryPink
-import com.youandme.app.ui.theme.TextSecondary
+import com.youandme.app.ui.theme.*
 import java.io.ByteArrayOutputStream
 import java.util.Random
 
 /**
- * Real-time collaborative jigsaw puzzle screen inspired by Tanggle.io.
- * Supports custom gallery photo uploads, preset romantic artwork, and 3x3 / 4x4 / 5x5 grids.
+ * Authentic Tanggle.io-style Jigsaw Puzzle:
+ * - Interlocking jigsaw tabs & blanks (no number hints)
+ * - Scattered pieces around the dark board frame
+ * - Drag-and-drop with magnetic snap onto target slot
+ * - Live Players Scoreboard HUD (pieces placed & percentage) + Winner Banner!
  */
 @Composable
 fun TangglePuzzleScreen(
@@ -91,9 +72,9 @@ fun TangglePuzzleScreen(
                 context.contentResolver.openInputStream(uri)?.use { stream ->
                     val raw = BitmapFactory.decodeStream(stream)
                     if (raw != null) {
-                        val scaled = Bitmap.createScaledBitmap(raw, 420, 420, true)
+                        val scaled = Bitmap.createScaledBitmap(raw, 480, 480, true)
                         val out = ByteArrayOutputStream()
-                        scaled.compress(Bitmap.CompressFormat.JPEG, 65, out)
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 70, out)
                         val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
                         onUpdatePuzzle(
                             PuzzleSessionState(
@@ -101,7 +82,8 @@ fun TangglePuzzleScreen(
                                 customImageBase64 = b64,
                                 gridSize = puzzleState.gridSize,
                                 solvedIndices = emptyList(),
-                                selectedPieceIndex = -1,
+                                pieceContributors = emptyMap(),
+                                playerScores = emptyMap(),
                                 lastMovedBy = myName
                             )
                         )
@@ -121,294 +103,369 @@ fun TangglePuzzleScreen(
             createRomanticPresetBitmap(puzzleState.imagePresetIndex.coerceAtLeast(0))
         }
     }
+    val imageBitmap = remember(puzzleBitmap) { puzzleBitmap.asImageBitmap() }
 
     val gridSize = puzzleState.gridSize.coerceIn(3, 5)
     val totalPieces = gridSize * gridSize
     val solvedSet = puzzleState.solvedIndices.toSet()
-    val progress = solvedSet.size.toFloat() / totalPieces.toFloat()
-    val animatedProgress by animateFloatAsState(targetValue = progress, label = "puzzleProgress")
+    val isCompleted = solvedSet.size >= totalPieces
 
-    val unsolvedPieces = remember(totalPieces, puzzleState.solvedIndices) {
-        (0 until totalPieces).filterNot { it in solvedSet }.shuffled(Random(42L))
+    val cleanMyName = myName.ifBlank { "You" }
+    val cleanPartnerName = partnerName.ifBlank { "Partner" }
+    val myCount = puzzleState.playerScores[cleanMyName] ?: 0
+    val partnerCount = puzzleState.playerScores[cleanPartnerName] ?: 0
+    val myPct = if (totalPieces > 0) (myCount * 100) / totalPieces else 0
+    val partnerPct = if (totalPieces > 0) (partnerCount * 100) / totalPieces else 0
+    val totalPct = if (totalPieces > 0) (solvedSet.size * 100) / totalPieces else 0
+
+    // Deterministic interlocking tab directions (+1 = out tab, -1 = in blank, 0 = flat border)
+    val horizontalEdges = remember(gridSize) {
+        val rng = Random(2608L + gridSize)
+        Array(gridSize + 1) { r ->
+            IntArray(gridSize) { _ ->
+                if (r == 0 || r == gridSize) 0 else if (rng.nextBoolean()) 1 else -1
+            }
+        }
     }
+    val verticalEdges = remember(gridSize) {
+        val rng = Random(8062L + gridSize)
+        Array(gridSize) { _ ->
+            IntArray(gridSize + 1) { c ->
+                if (c == 0 || c == gridSize) 0 else if (rng.nextBoolean()) 1 else -1
+            }
+        }
+    }
+
+    var arenaSize by remember { mutableStateOf(IntSize.Zero) }
+    val piecePositions = remember(gridSize, arenaSize) {
+        mutableStateMapOf<Int, Offset>().apply {
+            if (arenaSize.width > 0 && arenaSize.height > 0) {
+                val rng = Random(999L + gridSize)
+                val boardSize = minOf(arenaSize.width * 0.72f, arenaSize.height * 0.54f)
+                val boardTop = 86f
+                val trayTop = boardTop + boardSize + 24f
+                val cellSize = boardSize / gridSize
+                val maxX = (arenaSize.width - cellSize - 16f).coerceAtLeast(24f)
+                val maxY = (arenaSize.height - cellSize - 16f).coerceAtLeast(trayTop + 20f)
+                for (i in 0 until totalPieces) {
+                    put(
+                        i,
+                        Offset(
+                            x = 16f + rng.nextFloat() * (maxX - 16f).coerceAtLeast(1f),
+                            y = trayTop + rng.nextFloat() * (maxY - trayTop).coerceAtLeast(1f)
+                        )
+                    )
+                }
+            }
+        }
+    }
+    var draggingPiece by remember { mutableStateOf<Int?>(null) }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(NavyBackground)
-            .padding(horizontal = 16.dp, vertical = 10.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .background(Color(0xFF0E101A))
     ) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = NavySurface,
-            modifier = Modifier.fillMaxWidth()
-        ) {
-            Column(modifier = Modifier.padding(14.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Tanggle Co-op Puzzle 🧩",
-                            style = MaterialTheme.typography.titleMedium,
-                            fontSize = 18.sp
-                        )
-                        Text(
-                            text = if (puzzleState.lastMovedBy.isNotBlank()) {
-                                "Last piece placed by ${puzzleState.lastMovedBy} ✨"
-                            } else {
-                                "Solve together with ${partnerName.ifBlank { "your partner" }} ❤️"
-                            },
-                            fontSize = 12.sp,
-                            color = SecondaryPink
-                        )
-                    }
-
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        IconButton(
-                            onClick = { showReferencePreview = !showReferencePreview },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .background(NavySurfaceElevated, RoundedCornerShape(10.dp))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Visibility,
-                                contentDescription = "Peek Photo",
-                                tint = AccentPink,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                        IconButton(
-                            onClick = { imagePicker.launch("image/*") },
-                            modifier = Modifier
-                                .size(36.dp)
-                                .background(AccentPink, RoundedCornerShape(10.dp))
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.AddPhotoAlternate,
-                                contentDescription = "Upload Photo",
-                                tint = NavyBackground,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(10.dp))
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf(3 to "3×3", 4 to "4×4", 5 to "5×5").forEach { (size, label) ->
-                            FilterChip(
-                                selected = gridSize == size,
-                                onClick = {
-                                    onUpdatePuzzle(
-                                        puzzleState.copy(
-                                            gridSize = size,
-                                            solvedIndices = emptyList(),
-                                            selectedPieceIndex = -1,
-                                            lastMovedBy = myName
-                                        )
-                                    )
-                                },
-                                label = { Text(label, fontSize = 12.sp) }
-                            )
-                        }
-                    }
-
-                    TextButton(
-                        onClick = {
-                            val nextPreset = ((puzzleState.imagePresetIndex + 1) % 3)
-                            onUpdatePuzzle(
-                                PuzzleSessionState(
-                                    imagePresetIndex = nextPreset,
-                                    customImageBase64 = "",
-                                    gridSize = gridSize,
-                                    solvedIndices = emptyList(),
-                                    selectedPieceIndex = -1,
-                                    lastMovedBy = myName
-                                )
-                            )
-                        }
-                    ) {
-                        Text("Next Art 🎨", color = SecondaryPink, fontSize = 12.sp)
-                    }
-                }
-
-                LinearProgressIndicator(
-                    progress = { animatedProgress },
-                    color = AccentPink,
-                    trackColor = NavySurfaceElevated,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(RoundedCornerShape(4.dp))
-                )
-            }
-        }
-
-        Box(
+        // Top Tanggle-Style Toolbar
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .aspectRatio(1f)
-                .clip(RoundedCornerShape(20.dp))
                 .background(NavySurface)
-                .border(2.dp, AccentPink.copy(alpha = 0.45f), RoundedCornerShape(20.dp)),
-            contentAlignment = Alignment.Center
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            val imageBitmap = remember(puzzleBitmap) { puzzleBitmap.asImageBitmap() }
-
-            if (showReferencePreview || solvedSet.size == totalPieces) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    drawImage(
-                        image = imageBitmap,
-                        dstSize = IntSize(size.width.toInt(), size.height.toInt())
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf(3 to "3×3", 4 to "4×4", 5 to "5×5").forEach { (sz, label) ->
+                    FilterChip(
+                        selected = gridSize == sz,
+                        onClick = {
+                            onUpdatePuzzle(
+                                PuzzleSessionState(
+                                    imagePresetIndex = puzzleState.imagePresetIndex,
+                                    customImageBase64 = puzzleState.customImageBase64,
+                                    gridSize = sz,
+                                    solvedIndices = emptyList(),
+                                    pieceContributors = emptyMap(),
+                                    playerScores = emptyMap(),
+                                    lastMovedBy = cleanMyName
+                                )
+                            )
+                        },
+                        label = { Text(label, fontSize = 11.sp) }
                     )
                 }
-                if (solvedSet.size == totalPieces) {
-                    Surface(
-                        color = NavyBackground.copy(alpha = 0.84f),
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.padding(20.dp)
-                    ) {
-                        Column(
-                            modifier = Modifier.padding(20.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Text("🎉❤️🧩", fontSize = 36.sp)
-                            Text(
-                                text = "Puzzle Completed Together!",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 18.sp,
-                                color = androidx.compose.ui.graphics.Color.White
-                            )
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Button(
-                                onClick = {
-                                    onUpdatePuzzle(
-                                        puzzleState.copy(
-                                            solvedIndices = emptyList(),
-                                            selectedPieceIndex = -1
-                                        )
-                                    )
-                                },
-                                colors = ButtonDefaults.buttonColors(containerColor = AccentPink)
-                            ) {
-                                Text("Play Again", color = NavyBackground, fontWeight = FontWeight.Bold)
-                            }
-                        }
-                    }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = { showReferencePreview = !showReferencePreview },
+                    modifier = Modifier.size(34.dp).background(NavySurfaceElevated, RoundedCornerShape(10.dp))
+                ) {
+                    Icon(Icons.Rounded.Visibility, contentDescription = "Peek Image", tint = AccentPink, modifier = Modifier.size(18.dp))
                 }
-            } else {
-                Column(modifier = Modifier.fillMaxSize()) {
-                    for (row in 0 until gridSize) {
-                        Row(modifier = Modifier.weight(1f).fillMaxWidth()) {
-                            for (col in 0 until gridSize) {
-                                val cellIndex = row * gridSize + col
-                                val isSolved = cellIndex in solvedSet
-                                Box(
-                                    modifier = Modifier
-                                        .weight(1f)
-                                        .fillMaxHeight()
-                                        .border(0.5.dp, androidx.compose.ui.graphics.Color.White.copy(alpha = 0.14f))
-                                        .clickable {
-                                            val chosen = puzzleState.selectedPieceIndex
-                                            if (chosen == cellIndex) {
-                                                onUpdatePuzzle(
-                                                    puzzleState.copy(
-                                                        solvedIndices = (solvedSet + cellIndex).toList(),
-                                                        selectedPieceIndex = -1,
-                                                        lastMovedBy = myName
-                                                    )
-                                                )
-                                            }
-                                        },
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    if (isSolved) {
-                                        PuzzleTileCanvas(
-                                            imageBitmap = imageBitmap,
-                                            tileIndex = cellIndex,
-                                            gridSize = gridSize,
-                                            modifier = Modifier.fillMaxSize()
-                                        )
-                                    } else {
-                                        Text(
-                                            text = "#${cellIndex + 1}",
-                                            fontSize = 11.sp,
-                                            color = TextSecondary.copy(alpha = 0.45f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                IconButton(
+                    onClick = { imagePicker.launch("image/*") },
+                    modifier = Modifier.size(34.dp).background(AccentPink, RoundedCornerShape(10.dp))
+                ) {
+                    Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = "Custom Photo", tint = NavyBackground, modifier = Modifier.size(18.dp))
+                }
+                TextButton(
+                    onClick = {
+                        val nextPreset = ((puzzleState.imagePresetIndex + 1) % 3)
+                        onUpdatePuzzle(
+                            PuzzleSessionState(
+                                imagePresetIndex = nextPreset,
+                                customImageBase64 = "",
+                                gridSize = gridSize,
+                                solvedIndices = emptyList(),
+                                pieceContributors = emptyMap(),
+                                playerScores = emptyMap(),
+                                lastMovedBy = cleanMyName
+                            )
+                        )
+                    },
+                    contentPadding = PaddingValues(horizontal = 6.dp)
+                ) {
+                    Text("Next 🎨", color = SecondaryPink, fontSize = 12.sp)
                 }
             }
         }
 
-        Text(
-            text = if (puzzleState.selectedPieceIndex >= 0) {
-                "Selected Piece #${puzzleState.selectedPieceIndex + 1} — Tap slot #${puzzleState.selectedPieceIndex + 1} on the board!"
-            } else {
-                "Tap a puzzle piece below, then tap its slot on the board:"
-            },
-            fontSize = 12.sp,
-            color = if (puzzleState.selectedPieceIndex >= 0) AccentPink else TextSecondary
-        )
-
-        val trayImageBitmap = remember(puzzleBitmap) { puzzleBitmap.asImageBitmap() }
-        LazyVerticalGrid(
-            columns = GridCells.Fixed(5),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            items(unsolvedPieces.size) { idx ->
-                val pieceIndex = unsolvedPieces[idx]
-                val isSelected = puzzleState.selectedPieceIndex == pieceIndex
-                Box(
-                    modifier = Modifier
-                        .aspectRatio(1f)
-                        .clip(RoundedCornerShape(10.dp))
-                        .border(
-                            width = if (isSelected) 2.5.dp else 1.dp,
-                            color = if (isSelected) AccentPink else androidx.compose.ui.graphics.Color.White.copy(alpha = 0.25f),
-                            shape = RoundedCornerShape(10.dp)
-                        )
-                        .clickable {
-                            onUpdatePuzzle(
-                                puzzleState.copy(
-                                    selectedPieceIndex = if (isSelected) -1 else pieceIndex,
-                                    lastMovedBy = myName
-                                )
+        // Interactive Tanggle Playfield Arena
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .onSizeChanged { arenaSize = it }
+                .pointerInput(gridSize, solvedSet, arenaSize) {
+                    detectDragGestures(
+                        onDragStart = { startOffset ->
+                            if (arenaSize.width == 0) return@detectDragGestures
+                            val boardSize = minOf(arenaSize.width * 0.72f, arenaSize.height * 0.54f)
+                            val cellSize = boardSize / gridSize
+                            // Pick topmost unsolved piece under finger
+                            val hit = (totalPieces - 1 downTo 0).firstOrNull { idx ->
+                                if (idx in solvedSet) return@firstOrNull false
+                                val pos = piecePositions[idx] ?: return@firstOrNull false
+                                startOffset.x in (pos.x - 14f)..(pos.x + cellSize + 14f) &&
+                                    startOffset.y in (pos.y - 14f)..(pos.y + cellSize + 14f)
+                            }
+                            draggingPiece = hit
+                        },
+                        onDrag = { change, dragAmount ->
+                            val idx = draggingPiece ?: return@detectDragGestures
+                            change.consume()
+                            val current = piecePositions[idx] ?: return@detectDragGestures
+                            val boardSize = minOf(arenaSize.width * 0.72f, arenaSize.height * 0.54f)
+                            val cellSize = boardSize / gridSize
+                            piecePositions[idx] = Offset(
+                                x = (current.x + dragAmount.x).coerceIn(0f, (arenaSize.width - cellSize).coerceAtLeast(0f)),
+                                y = (current.y + dragAmount.y).coerceIn(0f, (arenaSize.height - cellSize).coerceAtLeast(0f))
                             )
-                        }
-                ) {
-                    PuzzleTileCanvas(
-                        imageBitmap = trayImageBitmap,
-                        tileIndex = pieceIndex,
-                        gridSize = gridSize,
-                        modifier = Modifier.fillMaxSize()
+                        },
+                        onDragEnd = {
+                            val idx = draggingPiece ?: return@detectDragGestures
+                            draggingPiece = null
+                            val pos = piecePositions[idx] ?: return@detectDragGestures
+                            val boardSize = minOf(arenaSize.width * 0.72f, arenaSize.height * 0.54f)
+                            val boardLeft = (arenaSize.width - boardSize) / 2f
+                            val boardTop = 86f
+                            val cellSize = boardSize / gridSize
+                            val row = idx / gridSize
+                            val col = idx % gridSize
+                            val targetX = boardLeft + col * cellSize
+                            val targetY = boardTop + row * cellSize
+
+                            val dist = kotlin.math.hypot(pos.x - targetX, pos.y - targetY)
+                            if (dist <= cellSize * 0.45f) {
+                                // Magnetic snap into place & credit player!
+                                val newSolved = (solvedSet + idx).toList()
+                                val updatedScores = puzzleState.playerScores.toMutableMap().apply {
+                                    this[cleanMyName] = (this[cleanMyName] ?: 0) + 1
+                                }
+                                val updatedContributors = puzzleState.pieceContributors.toMutableMap().apply {
+                                    this[idx.toString()] = cleanMyName
+                                }
+                                onUpdatePuzzle(
+                                    puzzleState.copy(
+                                        solvedIndices = newSolved,
+                                        playerScores = updatedScores,
+                                        pieceContributors = updatedContributors,
+                                        lastMovedBy = cleanMyName
+                                    )
+                                )
+                            }
+                        },
+                        onDragCancel = { draggingPiece = null }
                     )
-                    Surface(
-                        color = androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.65f),
-                        shape = RoundedCornerShape(bottomEnd = 6.dp)
-                    ) {
-                        Text(
-                            text = "${pieceIndex + 1}",
-                            color = androidx.compose.ui.graphics.Color.White,
-                            fontSize = 10.sp,
-                            fontWeight = FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                }
+        ) {
+            if (arenaSize.width > 0 && arenaSize.height > 0) {
+                val boardSize = minOf(arenaSize.width * 0.72f, arenaSize.height * 0.54f)
+                val boardLeft = (arenaSize.width - boardSize) / 2f
+                val boardTop = 86f
+                val cellSize = boardSize / gridSize
+
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    // 1. Dark Tanggle Board Frame
+                    drawRect(
+                        color = Color(0xFF171A29),
+                        topLeft = Offset(boardLeft, boardTop),
+                        size = androidx.compose.ui.geometry.Size(boardSize, boardSize)
+                    )
+                    drawRect(
+                        color = AccentPink.copy(alpha = 0.45f),
+                        topLeft = Offset(boardLeft, boardTop),
+                        size = androidx.compose.ui.geometry.Size(boardSize, boardSize),
+                        style = Stroke(width = 3f)
+                    )
+
+                    // Optional Peek Ghost Reference
+                    if (showReferencePreview) {
+                        drawImage(
+                            image = imageBitmap,
+                            dstOffset = IntOffset(boardLeft.toInt(), boardTop.toInt()),
+                            dstSize = IntSize(boardSize.toInt(), boardSize.toInt()),
+                            alpha = 0.35f
                         )
+                    }
+
+                    // 2. Draw Snapped Interlocking Pieces on Board
+                    for (idx in solvedSet) {
+                        val r = idx / gridSize
+                        val c = idx % gridSize
+                        drawJigsawPiece(
+                            imageBitmap = imageBitmap,
+                            row = r,
+                            col = c,
+                            gridSize = gridSize,
+                            topLeft = Offset(boardLeft + c * cellSize, boardTop + r * cellSize),
+                            cellSize = cellSize,
+                            topEdge = -horizontalEdges[r][c],
+                            rightEdge = verticalEdges[r][c + 1],
+                            bottomEdge = horizontalEdges[r + 1][c],
+                            leftEdge = -verticalEdges[r][c],
+                            isDragging = false
+                        )
+                    }
+
+                    // 3. Draw Scattered Unsolved Interlocking Pieces (dragging piece on top)
+                    val renderOrder = (0 until totalPieces)
+                        .filterNot { it in solvedSet }
+                        .sortedBy { if (it == draggingPiece) 1 else 0 }
+
+                    for (idx in renderOrder) {
+                        val pos = piecePositions[idx] ?: continue
+                        val r = idx / gridSize
+                        val c = idx % gridSize
+                        drawJigsawPiece(
+                            imageBitmap = imageBitmap,
+                            row = r,
+                            col = c,
+                            gridSize = gridSize,
+                            topLeft = pos,
+                            cellSize = cellSize,
+                            topEdge = -horizontalEdges[r][c],
+                            rightEdge = verticalEdges[r][c + 1],
+                            bottomEdge = horizontalEdges[r + 1][c],
+                            leftEdge = -verticalEdges[r][c],
+                            isDragging = idx == draggingPiece
+                        )
+                    }
+                }
+            }
+
+            // Top-Right Tanggle Live Players Scoreboard HUD
+            Surface(
+                color = Color(0xFF141726).copy(alpha = 0.86f),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(10.dp)
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(12.dp))
+            ) {
+                Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                    Text(
+                        text = "Players",
+                        color = SecondaryPink,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "$cleanMyName: $myCount ($myPct%)",
+                        color = AnniversaryGold,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "$cleanPartnerName: $partnerCount ($partnerPct%)",
+                        color = Color(0xFF7DD3FC),
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                    Text(
+                        text = "Total: ${solvedSet.size} / $totalPieces ($totalPct%)",
+                        color = Color.White.copy(alpha = 0.85f),
+                        fontSize = 10.sp
+                    )
+                }
+            }
+
+            // Winner & Progress Celebration Overlay when Completed!
+            if (isCompleted) {
+                val winnerTitle = when {
+                    myCount > partnerCount -> "🏆 $cleanMyName Won! ($myCount vs $partnerCount)"
+                    partnerCount > myCount -> "🏆 $cleanPartnerName Won! ($partnerCount vs $myCount)"
+                    else -> "🤝 Tie Game! ($myCount each)"
+                }
+                Surface(
+                    color = NavySurface.copy(alpha = 0.94f),
+                    shape = RoundedCornerShape(22.dp),
+                    modifier = Modifier
+                        .align(Alignment.Center)
+                        .padding(24.dp)
+                        .border(2.dp, AnniversaryGold, RoundedCornerShape(22.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Rounded.EmojiEvents,
+                            contentDescription = null,
+                            tint = AnniversaryGold,
+                            modifier = Modifier.size(44.dp)
+                        )
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "Puzzle Completed! 🎉",
+                            fontSize = 20.sp,
+                            fontWeight = FontWeight.ExtraBold,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = winnerTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = AnniversaryGold
+                        )
+                        Spacer(modifier = Modifier.height(12.dp))
+                        Button(
+                            onClick = {
+                                onUpdatePuzzle(
+                                    puzzleState.copy(
+                                        solvedIndices = emptyList(),
+                                        pieceContributors = emptyMap(),
+                                        playerScores = emptyMap(),
+                                        lastMovedBy = cleanMyName
+                                    )
+                                )
+                            },
+                            colors = ButtonDefaults.buttonColors(containerColor = AccentPink)
+                        ) {
+                            Text("Play Again 🔄", color = NavyBackground, fontWeight = FontWeight.Bold)
+                        }
                     }
                 }
             }
@@ -416,30 +473,110 @@ fun TangglePuzzleScreen(
     }
 }
 
-@Composable
-private fun PuzzleTileCanvas(
+private fun androidx.compose.ui.graphics.drawscope.DrawScope.drawJigsawPiece(
     imageBitmap: ImageBitmap,
-    tileIndex: Int,
+    row: Int,
+    col: Int,
     gridSize: Int,
-    modifier: Modifier = Modifier
+    topLeft: Offset,
+    cellSize: Float,
+    topEdge: Int,
+    rightEdge: Int,
+    bottomEdge: Int,
+    leftEdge: Int,
+    isDragging: Boolean
 ) {
-    Canvas(modifier = modifier) {
-        val row = tileIndex / gridSize
-        val col = tileIndex % gridSize
-        val srcW = imageBitmap.width / gridSize
-        val srcH = imageBitmap.height / gridSize
+    val tab = cellSize * 0.20f
+    val path = createJigsawPath(topLeft, cellSize, tab, topEdge, rightEdge, bottomEdge, leftEdge)
+
+    clipPath(path) {
+        val boardSpan = cellSize * gridSize
+        val fullLeft = topLeft.x - col * cellSize
+        val fullTop = topLeft.y - row * cellSize
         drawImage(
             image = imageBitmap,
-            srcOffset = IntOffset(col * srcW, row * srcH),
-            srcSize = IntSize(srcW, srcH),
-            dstOffset = IntOffset.Zero,
-            dstSize = IntSize(size.width.toInt(), size.height.toInt())
+            dstOffset = IntOffset(fullLeft.toInt(), fullTop.toInt()),
+            dstSize = IntSize(boardSpan.toInt(), boardSpan.toInt())
         )
+    }
+
+    drawPath(
+        path = path,
+        color = if (isDragging) AnniversaryGold else Color.White.copy(alpha = 0.55f),
+        style = Stroke(width = if (isDragging) 4f else 1.8f)
+    )
+}
+
+private fun createJigsawPath(
+    topLeft: Offset,
+    s: Float,
+    tab: Float,
+    top: Int,
+    right: Int,
+    bottom: Int,
+    left: Int
+): Path {
+    val x = topLeft.x
+    val y = topLeft.y
+    return Path().apply {
+        moveTo(x, y)
+        // Top edge
+        if (top == 0) {
+            lineTo(x + s, y)
+        } else {
+            val dir = -top.toFloat()
+            lineTo(x + s * 0.36f, y)
+            cubicTo(
+                x + s * 0.32f, y + dir * tab,
+                x + s * 0.68f, y + dir * tab,
+                x + s * 0.64f, y
+            )
+            lineTo(x + s, y)
+        }
+        // Right edge
+        if (right == 0) {
+            lineTo(x + s, y + s)
+        } else {
+            val dir = right.toFloat()
+            lineTo(x + s, y + s * 0.36f)
+            cubicTo(
+                x + s + dir * tab, y + s * 0.32f,
+                x + s + dir * tab, y + s * 0.68f,
+                x + s, y + s * 0.64f
+            )
+            lineTo(x + s, y + s)
+        }
+        // Bottom edge
+        if (bottom == 0) {
+            lineTo(x, y + s)
+        } else {
+            val dir = bottom.toFloat()
+            lineTo(x + s * 0.64f, y + s)
+            cubicTo(
+                x + s * 0.68f, y + s + dir * tab,
+                x + s * 0.32f, y + s + dir * tab,
+                x + s * 0.36f, y + s
+            )
+            lineTo(x, y + s)
+        }
+        // Left edge
+        if (left == 0) {
+            close()
+        } else {
+            val dir = -left.toFloat()
+            lineTo(x, y + s * 0.64f)
+            cubicTo(
+                x + dir * tab, y + s * 0.68f,
+                x + dir * tab, y + s * 0.32f,
+                x, y + s * 0.36f
+            )
+            close()
+        }
     }
 }
 
 private fun createRomanticPresetBitmap(preset: Int): Bitmap {
-    val size = 420
+    val size = 480
     val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
     val canvas = Canvas(bmp)
     val colors = when (preset) {
@@ -458,25 +595,26 @@ private fun createRomanticPresetBitmap(preset: Int): Bitmap {
     }
     val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         shader = LinearGradient(
-            0f,
-            0f,
-            size.toFloat(),
-            size.toFloat(),
-            colors[0],
-            colors[1],
-            Shader.TileMode.CLAMP
+            0f, 0f, size.toFloat(), size.toFloat(),
+            colors[0], colors[1], Shader.TileMode.CLAMP
         )
     }
     canvas.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
 
+    val circlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = android.graphics.Color.argb(65, 255, 255, 255)
+    }
+    canvas.drawCircle(size * 0.28f, size * 0.30f, 75f, circlePaint)
+    canvas.drawCircle(size * 0.74f, size * 0.72f, 95f, circlePaint)
+
     val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = android.graphics.Color.WHITE
-        textSize = 44f
+        textSize = 48f
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
-    canvas.drawText("you & me ❤️", size / 2f, size * 0.45f, textPaint)
+    canvas.drawText("you & me ❤️", size / 2f, size * 0.48f, textPaint)
     textPaint.textSize = 28f
-    canvas.drawText("Est. 26 • 08 ✨", size / 2f, size * 0.58f, textPaint)
+    canvas.drawText("Forever Together ✨", size / 2f, size * 0.60f, textPaint)
     return bmp
 }

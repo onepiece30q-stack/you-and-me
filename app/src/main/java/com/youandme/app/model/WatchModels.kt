@@ -44,6 +44,17 @@ data class VaultNote(
     val timestamp: Long = 0L
 )
 
+data class VaultMediaItem(
+    val id: String = "",
+    val authorUid: String = "",
+    val authorName: String = "",
+    val mediaType: String = "PHOTO", // "PHOTO" or "VIDEO"
+    val caption: String = "",
+    val base64Data: String = "",
+    val mimeType: String = "image/jpeg",
+    val timestamp: Long = 0L
+)
+
 data class WatchHistoryItem(
     val id: String = "",
     val title: String = "",
@@ -57,7 +68,8 @@ data class PuzzleSessionState(
     val customImageBase64: String = "",
     val gridSize: Int = 3,
     val solvedIndices: List<Int> = emptyList(),
-    val selectedPieceIndex: Int = -1,
+    val pieceContributors: Map<String, String> = emptyMap(), // pieceIndex -> playerName
+    val playerScores: Map<String, Int> = emptyMap(), // playerName -> piecesPlacedCount
     val lastMovedBy: String = "",
     val updatedAt: Long = 0L
 )
@@ -100,6 +112,7 @@ data class ChatMessage(
     val isReaction: Boolean = false,
     val isSticker: Boolean = false,
     val stickerTitle: String = "",
+    val stickerImageBase64: String = "",
     val stickerPack: String = "BUBU_DUDU",
     val replyToId: String = "",
     val replyToSender: String = "",

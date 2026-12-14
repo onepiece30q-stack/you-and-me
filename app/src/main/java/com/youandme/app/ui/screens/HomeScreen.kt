@@ -1,14 +1,24 @@
 package com.youandme.app.ui.screens
 
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.util.Base64
+import android.widget.MediaController
+import android.widget.VideoView
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -22,6 +32,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
@@ -31,11 +42,14 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
 import coil.compose.AsyncImage
 import com.youandme.app.model.*
 import com.youandme.app.ui.components.ChatPanel
 import com.youandme.app.ui.components.FloatingVibeOverlay
 import com.youandme.app.ui.theme.*
+import java.io.ByteArrayOutputStream
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.*
 
@@ -51,14 +65,18 @@ fun HomeScreen(
     onProfilePhotoChange: (String?) -> Unit,
     chatTheme: ChatThemeStyle,
     onChangeChatTheme: (ChatThemeStyle) -> Unit,
+    chatWallpaperUri: String?,
+    onChangeChatWallpaper: (String?) -> Unit,
     overlayPrefs: OverlayPreferences,
     onOverlayPrefsChange: (OverlayPreferences) -> Unit,
     directMessages: List<ChatMessage>,
     onSendDirectMessage: (String) -> Unit,
-    onSendDirectSticker: (String, String) -> Unit,
+    onSendDirectSticker: (String, String, String) -> Unit,
     onReactDirectMessage: (String, String) -> Unit,
     vaultNotes: List<VaultNote>,
     onAddVaultNote: (title: String, body: String, dateLabel: String) -> Unit,
+    vaultMedia: List<VaultMediaItem>,
+    onAddVaultMedia: (mediaType: String, caption: String, base64Data: String, mimeType: String) -> Unit,
     watchHistory: List<WatchHistoryItem>,
     puzzleState: PuzzleSessionState,
     onUpdatePuzzle: (PuzzleSessionState) -> Unit,
@@ -73,7 +91,6 @@ fun HomeScreen(
     val clipboard = LocalClipboardManager.current
     val specialDate = remember { getSpecialDateStatus() }
 
-    // 0 = Vault (2608), 1 = Chat, 2 = Cinema (Center Hero), 3 = Puzzle, 4 = Profile
     var selectedTab by remember { mutableIntStateOf(2) }
     var showJoinDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
@@ -141,7 +158,7 @@ fun HomeScreen(
                                 text = if (coupleProfile.partnerName.isNotBlank()) {
                                     "Linked with ${coupleProfile.partnerName} 💕"
                                 } else {
-                                    "Est. 26 • 08 ✨"
+                                    "Our Private World ✨"
                                 },
                                 fontSize = 11.sp,
                                 color = MaterialTheme.colorScheme.primary
@@ -160,7 +177,6 @@ fun HomeScreen(
                     }
                 }
 
-                // Special Monthly 26th / 26-08 Anniversary Banner
                 if (specialDate.is26thOfMonth) {
                     Surface(
                         color = AnniversaryGold.copy(alpha = 0.18f),
@@ -194,7 +210,7 @@ fun HomeScreen(
                 NavigationBarItem(
                     selected = selectedTab == 0,
                     onClick = { selectedTab = 0 },
-                    icon = { Icon(Icons.Rounded.Lock, contentDescription = "2608 Vault") },
+                    icon = { Icon(Icons.Rounded.Lock, contentDescription = "Secret Vault") },
                     label = { Text("Vault", fontSize = 11.sp) }
                 )
                 NavigationBarItem(
@@ -238,10 +254,11 @@ fun HomeScreen(
     ) { innerPadding ->
         Box(modifier = Modifier.fillMaxSize().padding(innerPadding)) {
             when (selectedTab) {
-                0 -> Vault2608Tab(
+                0 -> SecretCoupleVaultTab(
                     vaultNotes = vaultNotes,
-                    myName = displayName.ifBlank { "Me" },
-                    onAddVaultNote = onAddVaultNote
+                    vaultMedia = vaultMedia,
+                    onAddVaultNote = onAddVaultNote,
+                    onAddVaultMedia = onAddVaultMedia
                 )
 
                 1 -> {
@@ -251,6 +268,8 @@ fun HomeScreen(
                         currentUid = coupleProfile.uid,
                         chatTheme = chatTheme,
                         onChangeChatTheme = onChangeChatTheme,
+                        chatWallpaperUri = chatWallpaperUri,
+                        onChangeChatWallpaper = onChangeChatWallpaper,
                         replyingTo = replyingTo,
                         onSetReplyingTo = { replyingTo = it },
                         onReactToMessage = onReactDirectMessage,
@@ -270,7 +289,6 @@ fun HomeScreen(
                 }
 
                 2 -> CinemaAndHistoryTab(
-                    coupleProfile = coupleProfile,
                     watchHistory = watchHistory,
                     isLoading = isLoading,
                     errorMessage = errorMessage,
@@ -305,7 +323,6 @@ fun HomeScreen(
                 )
             }
 
-            // Golden Fireworks Overlay for 26/08 Easter Egg
             FloatingVibeOverlay(
                 emojiBursts = emptyList(),
                 heartbeatPulseTrigger = fireworksTrigger,
@@ -389,15 +406,70 @@ fun HomeScreen(
 }
 
 @Composable
-private fun Vault2608Tab(
+private fun SecretCoupleVaultTab(
     vaultNotes: List<VaultNote>,
-    myName: String,
-    onAddVaultNote: (String, String, String) -> Unit
+    vaultMedia: List<VaultMediaItem>,
+    onAddVaultNote: (String, String, String) -> Unit,
+    onAddVaultMedia: (String, String, String, String) -> Unit
 ) {
+    val context = LocalContext.current
     var isUnlocked by remember { mutableStateOf(false) }
     var pinInput by remember { mutableStateOf("") }
     var pinError by remember { mutableStateOf(false) }
+    var vaultSubTab by remember { mutableIntStateOf(0) } // 0 = Photos & Videos, 1 = Love Notes
     var showAddNoteDialog by remember { mutableStateOf(false) }
+    var selectedMediaPreview by remember { mutableStateOf<VaultMediaItem?>(null) }
+    var vaultUploadMessage by remember { mutableStateOf<String?>(null) }
+
+    val vaultPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    val raw = BitmapFactory.decodeStream(stream)
+                    if (raw != null) {
+                        val maxDim = 900
+                        val scale = minOf(
+                            maxDim.toFloat() / raw.width.coerceAtLeast(1),
+                            maxDim.toFloat() / raw.height.coerceAtLeast(1),
+                            1f
+                        )
+                        val scaled = Bitmap.createScaledBitmap(
+                            raw,
+                            (raw.width * scale).toInt().coerceAtLeast(100),
+                            (raw.height * scale).toInt().coerceAtLeast(100),
+                            true
+                        )
+                        val out = ByteArrayOutputStream()
+                        scaled.compress(Bitmap.CompressFormat.JPEG, 78, out)
+                        val b64 = Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP)
+                        onAddVaultMedia("PHOTO", "Private Memory ❤️", b64, "image/jpeg")
+                        vaultUploadMessage = "Photo saved & synced with your partner ❤️"
+                    }
+                }
+            }
+        }
+    }
+
+    val vaultVideoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                val bytes = context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+                if (bytes != null) {
+                    if (bytes.size > 6 * 1024 * 1024) {
+                        vaultUploadMessage = "Please select a short video clip under 6 MB for instant partner sync!"
+                    } else {
+                        val b64 = Base64.encodeToString(bytes, Base64.NO_WRAP)
+                        onAddVaultMedia("VIDEO", "Secret Video Clip 🎥", b64, "video/mp4")
+                        vaultUploadMessage = "Private video synced with your partner ❤️"
+                    }
+                }
+            }
+        }
+    }
 
     if (!isUnlocked) {
         Column(
@@ -418,10 +490,10 @@ private fun Vault2608Tab(
                 Icon(Icons.Rounded.Lock, contentDescription = null, tint = AccentPink, modifier = Modifier.size(36.dp))
             }
             Spacer(modifier = Modifier.height(16.dp))
-            Text("Secret Love Vault 🔒", style = MaterialTheme.typography.headlineMedium)
+            Text("Private Couple Vault 🔒", style = MaterialTheme.typography.headlineMedium)
             Spacer(modifier = Modifier.height(6.dp))
             Text(
-                "Enter our special 4-digit date code (2608) to unlock our private letters & memories",
+                "Enter your secret 4-digit passcode to unlock private photos, videos & letters",
                 style = MaterialTheme.typography.bodyMedium,
                 textAlign = TextAlign.Center
             )
@@ -435,14 +507,14 @@ private fun Vault2608Tab(
                         if (it == "2608") isUnlocked = true
                     }
                 },
-                label = { Text("Enter Passcode (2608)") },
+                label = { Text("Secret Passcode") },
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.width(220.dp)
             )
             if (pinError) {
-                Text("Hint: Our special date 26/08 ❤️", color = StatusRed, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
+                Text("Incorrect passcode. Try again.", color = StatusRed, fontSize = 12.sp, modifier = Modifier.padding(top = 6.dp))
             }
             Spacer(modifier = Modifier.height(14.dp))
             Button(
@@ -459,7 +531,7 @@ private fun Vault2608Tab(
         Column(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(horizontal = 18.dp, vertical = 10.dp)
+                .padding(horizontal = 16.dp, vertical = 10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -467,51 +539,196 @@ private fun Vault2608Tab(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column {
-                    Text("Our 26/08 Love Notes 💌", style = MaterialTheme.typography.headlineMedium, fontSize = 20.sp)
-                    Text("Synced private memories between you & me", fontSize = 12.sp, color = SecondaryPink)
+                    Text("Our Private Vault 💕", style = MaterialTheme.typography.headlineMedium, fontSize = 20.sp)
+                    Text("Shared & visible on both partner phones", fontSize = 12.sp, color = SecondaryPink)
                 }
-                Button(
-                    onClick = { showAddNoteDialog = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
-                    shape = RoundedCornerShape(12.dp)
+                IconButton(
+                    onClick = {
+                        isUnlocked = false
+                        pinInput = ""
+                    },
+                    modifier = Modifier.background(NavySurface, CircleShape)
                 ) {
-                    Icon(Icons.Rounded.Add, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
-                    Text("Write", color = NavyBackground, fontWeight = FontWeight.Bold)
+                    Icon(Icons.Rounded.Lock, contentDescription = "Lock Vault", tint = AccentPink)
                 }
             }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(10.dp))
 
-            if (vaultNotes.isEmpty()) {
-                Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                    Text(
-                        "No secret notes yet! Tap 'Write' to leave a love letter for your partner ❤️",
-                        color = TextSecondary,
-                        textAlign = TextAlign.Center
-                    )
+            // Sub-tabs: Photos & Videos vs Love Notes
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = vaultSubTab == 0,
+                    onClick = { vaultSubTab = 0 },
+                    label = { Text("📸 Photos & Videos (${vaultMedia.size})") }
+                )
+                FilterChip(
+                    selected = vaultSubTab == 1,
+                    onClick = { vaultSubTab = 1 },
+                    label = { Text("💌 Love Notes (${vaultNotes.size})") }
+                )
+            }
+
+            if (vaultUploadMessage != null) {
+                Text(
+                    text = vaultUploadMessage!!,
+                    color = StatusGreen,
+                    fontSize = 12.sp,
+                    modifier = Modifier.padding(vertical = 4.dp)
+                )
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            if (vaultSubTab == 0) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Button(
+                        onClick = { vaultPhotoPicker.launch("image/*") },
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.AddPhotoAlternate, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Photo", color = NavyBackground, fontWeight = FontWeight.Bold)
+                    }
+                    OutlinedButton(
+                        onClick = { vaultVideoPicker.launch("video/*") },
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.VideoCall, contentDescription = null, tint = SecondaryPink, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Add Video", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (vaultMedia.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "No private photos or videos yet!\nAnything you add here will automatically sync so your partner can also view & play it ❤️",
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        items(vaultMedia, key = { it.id }) { media ->
+                            val thumbBitmap = remember(media.id, media.base64Data) {
+                                runCatching {
+                                    val bytes = Base64.decode(media.base64Data, Base64.DEFAULT)
+                                    if (media.mediaType == "PHOTO") {
+                                        BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                                    } else {
+                                        val tmp = File(context.cacheDir, "vault_thumb_${media.id}.mp4")
+                                        if (!tmp.exists()) tmp.writeBytes(bytes)
+                                        val retriever = MediaMetadataRetriever()
+                                        retriever.setDataSource(tmp.absolutePath)
+                                        val frame = retriever.getFrameAtTime(0)
+                                        retriever.release()
+                                        frame?.asImageBitmap()
+                                    }
+                                }.getOrNull()
+                            }
+
+                            Box(
+                                modifier = Modifier
+                                    .aspectRatio(1f)
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(NavySurface)
+                                    .border(1.dp, AccentPink.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
+                                    .clickable { selectedMediaPreview = media }
+                            ) {
+                                if (thumbBitmap != null) {
+                                    Image(
+                                        bitmap = thumbBitmap,
+                                        contentDescription = media.caption,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
+                                if (media.mediaType == "VIDEO") {
+                                    Box(
+                                        modifier = Modifier
+                                            .align(Alignment.Center)
+                                            .size(44.dp)
+                                            .clip(CircleShape)
+                                            .background(Color.Black.copy(alpha = 0.65f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(Icons.Rounded.PlayArrow, contentDescription = "Play Video", tint = AccentPink, modifier = Modifier.size(28.dp))
+                                    }
+                                }
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.65f),
+                                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = "By ${media.authorName}",
+                                        color = Color.White,
+                                        fontSize = 11.sp,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             } else {
-                LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    items(vaultNotes, key = { it.id }) { note ->
-                        Surface(
-                            shape = RoundedCornerShape(18.dp),
-                            color = NavySurface,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .border(1.dp, AccentPink.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
-                        ) {
-                            Column(modifier = Modifier.padding(16.dp)) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween
-                                ) {
-                                    Text(note.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentPink)
-                                    Text(note.dateLabel, fontSize = 11.sp, color = SecondaryPink)
+                Button(
+                    onClick = { showAddNoteDialog = true },
+                    colors = ButtonDefaults.buttonColors(containerColor = AccentPink),
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Add, contentDescription = null, tint = NavyBackground, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Write Secret Love Note", color = NavyBackground, fontWeight = FontWeight.Bold)
+                }
+
+                Spacer(modifier = Modifier.height(10.dp))
+
+                if (vaultNotes.isEmpty()) {
+                    Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                        Text(
+                            "No secret notes yet! Write a love letter for your partner ❤️",
+                            color = TextSecondary,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                } else {
+                    LazyColumn(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                        items(vaultNotes, key = { it.id }) { note ->
+                            Surface(
+                                shape = RoundedCornerShape(18.dp),
+                                color = NavySurface,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .border(1.dp, AccentPink.copy(alpha = 0.35f), RoundedCornerShape(18.dp))
+                            ) {
+                                Column(modifier = Modifier.padding(16.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        Text(note.title, fontWeight = FontWeight.Bold, fontSize = 16.sp, color = AccentPink)
+                                        Text(note.dateLabel, fontSize = 11.sp, color = SecondaryPink)
+                                    }
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    Text(note.body, fontSize = 14.sp, color = Color.White, lineHeight = 20.sp)
+                                    Spacer(modifier = Modifier.height(8.dp))
+                                    Text("— Written by ${note.authorName}", fontSize = 11.sp, color = TextSecondary)
                                 }
-                                Spacer(modifier = Modifier.height(6.dp))
-                                Text(note.body, fontSize = 14.sp, color = Color.White, lineHeight = 20.sp)
-                                Spacer(modifier = Modifier.height(8.dp))
-                                Text("— Written by ${note.authorName}", fontSize = 11.sp, color = TextSecondary)
                             }
                         }
                     }
@@ -519,10 +736,67 @@ private fun Vault2608Tab(
             }
         }
 
+        // Fullscreen Viewer for Vault Photo or Video
+        val previewItem = selectedMediaPreview
+        if (previewItem != null) {
+            AlertDialog(
+                onDismissRequest = { selectedMediaPreview = null },
+                containerColor = NavySurface,
+                title = { Text("Saved by ${previewItem.authorName} ❤️") },
+                text = {
+                    if (previewItem.mediaType == "PHOTO") {
+                        val fullBitmap = remember(previewItem.id) {
+                            runCatching {
+                                val bytes = Base64.decode(previewItem.base64Data, Base64.DEFAULT)
+                                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap()
+                            }.getOrNull()
+                        }
+                        if (fullBitmap != null) {
+                            Image(
+                                bitmap = fullBitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Fit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .heightIn(max = 380.dp)
+                                    .clip(RoundedCornerShape(14.dp))
+                            )
+                        }
+                    } else {
+                        val videoFile = remember(previewItem.id) {
+                            File(context.cacheDir, "vault_play_${previewItem.id}.mp4").apply {
+                                if (!exists()) writeBytes(Base64.decode(previewItem.base64Data, Base64.DEFAULT))
+                            }
+                        }
+                        AndroidView(
+                            factory = { ctx ->
+                                VideoView(ctx).apply {
+                                    setVideoPath(videoFile.absolutePath)
+                                    val controller = MediaController(ctx)
+                                    controller.setAnchorView(this)
+                                    setMediaController(controller)
+                                    start()
+                                }
+                            },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(320.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                        )
+                    }
+                },
+                confirmButton = {
+                    TextButton(onClick = { selectedMediaPreview = null }) {
+                        Text("Close", color = AccentPink, fontWeight = FontWeight.Bold)
+                    }
+                }
+            )
+        }
+
         if (showAddNoteDialog) {
             var title by remember { mutableStateOf("") }
             var body by remember { mutableStateOf("") }
-            var dateLabel by remember { mutableStateOf("26/08 ❤️") }
+            var dateLabel by remember { mutableStateOf("Forever ❤️") }
             AlertDialog(
                 onDismissRequest = { showAddNoteDialog = false },
                 containerColor = NavySurface,
@@ -530,7 +804,7 @@ private fun Vault2608Tab(
                 text = {
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         OutlinedTextField(value = title, onValueChange = { title = it }, label = { Text("Title") }, singleLine = true)
-                        OutlinedTextField(value = dateLabel, onValueChange = { dateLabel = it }, label = { Text("Date / Memory Tag") }, singleLine = true)
+                        OutlinedTextField(value = dateLabel, onValueChange = { dateLabel = it }, label = { Text("Memory Tag") }, singleLine = true)
                         OutlinedTextField(value = body, onValueChange = { body = it }, label = { Text("Your message...") }, minLines = 3)
                     }
                 },
@@ -557,7 +831,6 @@ private fun Vault2608Tab(
 
 @Composable
 private fun CinemaAndHistoryTab(
-    coupleProfile: CoupleProfile,
     watchHistory: List<WatchHistoryItem>,
     isLoading: Boolean,
     errorMessage: String?,
