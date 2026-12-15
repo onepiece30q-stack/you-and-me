@@ -1,7 +1,6 @@
 package com.youandme.app
 
 import android.app.PictureInPictureParams
-import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
@@ -24,12 +23,12 @@ import com.youandme.app.ui.screens.WatchRoomScreen
 import com.youandme.app.ui.theme.YouAndMeTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
- 
+
 class MainActivity : ComponentActivity() {
- 
+
     private val isInPipState = mutableStateOf(false)
     private var isCurrentlyInWatchRoom = false
- 
+
     override fun onPictureInPictureModeChanged(
         isInPictureInPictureMode: Boolean,
         newConfig: Configuration
@@ -37,7 +36,7 @@ class MainActivity : ComponentActivity() {
         super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
         isInPipState.value = isInPictureInPictureMode
     }
- 
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (isCurrentlyInWatchRoom && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -47,19 +46,19 @@ class MainActivity : ComponentActivity() {
             enterPictureInPictureMode(params)
         }
     }
- 
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
- 
+
         val prefs = getSharedPreferences("youandme_prefs", Context.MODE_PRIVATE)
- 
+
         setContent {
             YouAndMeTheme {
                 val scope = rememberCoroutineScope()
                 val roomRepository = remember { RoomRepository() }
                 val hubRepository = remember { CoupleHubRepository() }
- 
+
                 var displayName by remember {
                     mutableStateOf(prefs.getString("display_name", "") ?: "")
                 }
@@ -87,15 +86,15 @@ class MainActivity : ComponentActivity() {
                         )
                     )
                 }
- 
+
                 var coupleProfile by remember { mutableStateOf(CoupleProfile()) }
                 var activeRoomId by remember { mutableStateOf<String?>(null) }
                 var isLoading by remember { mutableStateOf(false) }
                 var homeError by remember { mutableStateOf<String?>(null) }
                 val inPip by isInPipState
- 
+
                 isCurrentlyInWatchRoom = activeRoomId != null
- 
+
                 LaunchedEffect(Unit) {
                     runCatching {
                         val synced = hubRepository.syncMyProfile(displayName, profileBio)
@@ -105,7 +104,7 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 }
- 
+
                 val pairId = coupleProfile.couplePairId.ifBlank { "solo_${coupleProfile.uid}" }
                 val directMessagesState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeDirectMessages(pairId).collectAsState(initial = emptyList())
@@ -113,35 +112,35 @@ class MainActivity : ComponentActivity() {
                     remember { mutableStateOf<List<ChatMessage>>(emptyList()) }
                 }
                 val directMessages by directMessagesState
- 
+
                 val vaultNotesState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeVaultNotes(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<VaultNote>>(emptyList()) }
                 }
                 val vaultNotes by vaultNotesState
- 
+
                 val vaultMediaState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeVaultMedia(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<VaultMediaItem>>(emptyList()) }
                 }
                 val vaultMedia by vaultMediaState
- 
+
                 val watchHistoryState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeWatchHistory(pairId).collectAsState(initial = emptyList())
                 } else {
                     remember { mutableStateOf<List<WatchHistoryItem>>(emptyList()) }
                 }
                 val watchHistory by watchHistoryState
- 
+
                 val puzzleStateFlow = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observePuzzleState(pairId).collectAsState(initial = PuzzleSessionState())
                 } else {
                     remember { mutableStateOf(PuzzleSessionState()) }
                 }
                 val puzzleState by puzzleStateFlow
- 
+
                 val roomId = activeRoomId
                 if (roomId == null) {
                     HomeScreen(
@@ -281,11 +280,11 @@ class MainActivity : ComponentActivity() {
                 } else {
                     val watchViewModel: WatchRoomViewModel = viewModel()
                     val uiState by watchViewModel.uiState.collectAsState()
- 
+
                     LaunchedEffect(roomId) {
                         watchViewModel.initializeRoom(roomId, overlayPrefs)
                     }
- 
+
                     val currentTitle = uiState.room?.videoTitle.orEmpty()
                     LaunchedEffect(currentTitle) {
                         if (currentTitle.isNotBlank() && coupleProfile.uid.isNotBlank()) {
@@ -297,15 +296,15 @@ class MainActivity : ComponentActivity() {
                             )
                         }
                     }
- 
+
                     val client = watchViewModel.webRtcClient
                     val videoTrack by (client?.activeVideoTrack?.collectAsState()
                         ?: remember { mutableStateOf(null) })
                     val connState by (client?.connectionState?.collectAsState()
                         ?: remember { mutableStateOf(ConnectionState.IDLE) })
- 
+
                     val effectiveSender = displayName.ifBlank { if (uiState.isHost) "Host" else "Guest" }
- 
+
                     WatchRoomScreen(
                         uiState = uiState,
                         displayName = effectiveSender,
