@@ -54,7 +54,10 @@ class MainActivity : ComponentActivity() {
         val prefs = getSharedPreferences("youandme_prefs", Context.MODE_PRIVATE)
 
         setContent {
-            YouAndMeTheme {
+            val uiPrefs = remember { getSharedPreferences("ui_prefs", MODE_PRIVATE) }
+            var glassEnabled by remember { mutableStateOf(uiPrefs.getBoolean("glass", true)) }
+            var floatingChat by remember { mutableStateOf(uiPrefs.getBoolean("floating_chat", false)) }
+            YouAndMeTheme(glass = glassEnabled) {
                 val scope = rememberCoroutineScope()
                 val roomRepository = remember { RoomRepository() }
                 val hubRepository = remember { CoupleHubRepository() }
@@ -236,6 +239,22 @@ class MainActivity : ComponentActivity() {
                             scope.launch {
                                 hubRepository.updatePuzzleState(pairId, nextPuzzle)
                             }
+                        },
+                        glassEnabled = glassEnabled,
+                        onGlassChange = { glassEnabled = it; uiPrefs.edit().putBoolean("glass", it).apply() },
+                        floatingChatEnabled = floatingChat,
+                        onFloatingChatChange = { on ->
+                            val svc = android.content.Intent(this@MainActivity, com.youandme.app.floating.FloatingChatService::class.java)
+                            if (on && !android.provider.Settings.canDrawOverlays(this@MainActivity)) {
+                                startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")))
+                            } else {
+                                floatingChat = on
+                                uiPrefs.edit().putBoolean("floating_chat", on).putString("pairId", pairId).putString("name", displayName.ifBlank { "Me" }).apply()
+                                if (on) ContextCompat.startForegroundService(this@MainActivity, svc) else stopService(svc)
+                            }
+                        },
+                        onMovePuzzlePieces = { positions, by ->
+                            scope.launch { runCatching { hubRepository.movePuzzlePieces(pairId, positions, by) } }
                         },
                         onLinkPartnerCode = { code ->
                             scope.launch {
