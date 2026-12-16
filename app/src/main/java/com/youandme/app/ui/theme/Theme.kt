@@ -5,6 +5,13 @@ import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -127,11 +134,28 @@ fun getSpecialDateStatus(): SpecialDateStatus {
 }
 
 @Composable
-fun YouAndMeTheme(content: @Composable () -> Unit) {
+fun YouAndMeTheme(glass: Boolean = false, content: @Composable () -> Unit) {
     val specialDate = remember { getSpecialDateStatus() }
-    MaterialTheme(
-        colorScheme = if (specialDate.is26thOfMonth) Monthly26thColorScheme else YouAndMeColorScheme,
-        typography = YouAndMeTypography,
-        content = content
-    )
+    val base = if (specialDate.is26thOfMonth) Monthly26thColorScheme else YouAndMeColorScheme
+    val scheme = if (glass) base.copy(
+        background = Color.Transparent,
+        surface = Color(0x26FFFFFF),
+        surfaceVariant = Color(0x33FFFFFF)
+    ) else base
+    MaterialTheme(colorScheme = scheme, typography = YouAndMeTypography) {
+        if (glass) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Brush.verticalGradient(listOf(Color(0xFF0B0E1C), Color(0xFF1A1033), Color(0xFF0C1B2C))))
+                    .drawBehind {
+                        fun blob(c: Color, cx: Float, cy: Float, r: Float) =
+                            drawCircle(Brush.radialGradient(listOf(c, Color.Transparent), Offset(cx, cy), r), r, Offset(cx, cy))
+                        blob(Color(0x77FF6B9D), size.width * 0.9f, size.height * 0.12f, size.width * 0.8f)
+                        blob(Color(0x669333EA), size.width * 0.05f, size.height * 0.5f, size.width * 0.9f)
+                        blob(Color(0x5538BDF8), size.width * 0.8f, size.height * 0.92f, size.width * 0.8f)
+                    }
+            ) { content() }
+        } else content()
+    }
 }
