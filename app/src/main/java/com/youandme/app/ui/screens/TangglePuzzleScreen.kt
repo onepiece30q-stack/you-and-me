@@ -187,7 +187,7 @@ fun TangglePuzzleScreen(
         return seen
     }
     fun remotePos(i: Int): Offset? {
-        val p = puzzleState.piecePositions[i.toString()]?.split(",") ?: return null
+        val p = puzzleState.piecePositions["p$i"]?.split(",") ?: return null
         val fx = p.getOrNull(0)?.toFloatOrNull() ?: return null
         val fy = p.getOrNull(1)?.toFloatOrNull() ?: return null
         if (arenaSize.width == 0) return null
@@ -197,7 +197,7 @@ fun TangglePuzzleScreen(
         if (i in dragGroup) piecePositions[i] else (remotePos(i) ?: piecePositions[i])
     fun encode(ids: Collection<Int>): Map<String, String> = ids.mapNotNull { i ->
         val p = piecePositions[i] ?: return@mapNotNull null
-        i.toString() to "${p.x / arenaSize.width},${p.y / arenaSize.height}"
+        "p$i" to "${p.x / arenaSize.width},${p.y / arenaSize.height}"
     }.toMap()
     val partnerMoving = puzzleState.draggingBy.values.any { it == cleanPartnerName }
 
@@ -290,7 +290,7 @@ fun TangglePuzzleScreen(
                             // Pick topmost unsolved piece under finger
                             val hit = (totalPieces - 1 downTo 0).firstOrNull { idx ->
                                 if (idx in solvedSet) return@firstOrNull false
-                                if (puzzleState.draggingBy[idx.toString()] == cleanPartnerName) return@firstOrNull false
+                                if (puzzleState.draggingBy["p$idx"] == cleanPartnerName) return@firstOrNull false
                                 val pos = posOf(idx) ?: return@firstOrNull false
                                 startOffset.x in (pos.x - 14f)..(pos.x + cellSize + 14f) &&
                                     startOffset.y in (pos.y - 14f)..(pos.y + cellSize + 14f)
@@ -344,7 +344,7 @@ fun TangglePuzzleScreen(
                                     this[cleanMyName] = (this[cleanMyName] ?: 0) + newPieces.size
                                 }
                                 val updatedContributors = puzzleState.pieceContributors.toMutableMap().apply {
-                                    newPieces.forEach { this[it.toString()] = cleanMyName }
+                                    newPieces.forEach { this["p$it"] = cleanMyName }
                                 }
                                 dragGroup = emptySet()
                                 onUpdatePuzzle(
