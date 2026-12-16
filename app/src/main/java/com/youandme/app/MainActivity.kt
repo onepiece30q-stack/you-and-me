@@ -53,9 +53,25 @@ class MainActivity : ComponentActivity() {
 
         val prefs = getSharedPreferences("youandme_prefs", Context.MODE_PRIVATE)
 
+        val crashPrefs = getSharedPreferences("crash", MODE_PRIVATE)
+        val lastCrash = crashPrefs.getString("last", "") ?: ""
+        if (lastCrash.isNotBlank()) {
+            setContent {
+                CrashReportScreen(
+                    report = lastCrash,
+                    onCopy = {
+                        val cm = getSystemService(android.content.ClipboardManager::class.java)
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("crash", lastCrash))
+                    },
+                    onContinue = { crashPrefs.edit().clear().commit(); recreate() }
+                )
+            }
+            return
+        }
+
         setContent {
             val uiPrefs = remember { getSharedPreferences("ui_prefs", MODE_PRIVATE) }
-            var glassEnabled by remember { mutableStateOf(uiPrefs.getBoolean("glass", true)) }
+            var glassEnabled by remember { mutableStateOf(uiPrefs.getBoolean("glass_v2", false)) }
             var floatingChat by remember { mutableStateOf(uiPrefs.getBoolean("floating_chat", false)) }
             YouAndMeTheme(glass = glassEnabled) {
                 val scope = rememberCoroutineScope()
@@ -241,12 +257,19 @@ class MainActivity : ComponentActivity() {
                             }
                         },
                         glassEnabled = glassEnabled,
-                        onGlassChange = { glassEnabled = it; uiPrefs.edit().putBoolean("glass", it).apply() },
+                        onGlassChange = { glassEnabled = it; uiPrefs.edit().putBoolean("glass_v2", it).apply() },
                         floatingChatEnabled = floatingChat,
                         onFloatingChatChange = { on ->
                             val svc = android.content.Intent(this@MainActivity, com.youandme.app.floating.FloatingChatService::class.java)
                             if (on && !android.provider.Settings.canDrawOverlays(this@MainActivity)) {
-                                startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")))
+                                runCatching {
+                                    startActivity(android.content.Intent(android.provider.Settings.ACTION_MANAGE_OVERLAY_PERMISSION, android.net.Uri.parse("package:$packageName")))
+                                }.onFailure {
+                                    runCatching {
+                                        startActivity(android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, android.net.Uri.parse("package:$packageName")))
+                                    }
+                                }
+                                android.widget.Toast.makeText(this@MainActivity, "Allow 'Display over other apps', phir switch dobara ON karo", android.widget.Toast.LENGTH_LONG).show()
                             } else {
                                 floatingChat = on
                                 uiPrefs.edit().putBoolean("floating_chat", on).putString("pairId", pairId).putString("name", displayName.ifBlank { "Me" }).apply()
