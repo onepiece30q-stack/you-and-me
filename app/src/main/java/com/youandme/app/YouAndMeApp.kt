@@ -1,27 +1,21 @@
 package com.youandme.app
 
 import android.app.Application
-import android.util.Log
 import com.google.firebase.FirebaseApp
-import com.google.firebase.database.FirebaseDatabase
 
 class YouAndMeApp : Application() {
     override fun onCreate() {
         super.onCreate()
-        runCatching {
-            FirebaseApp.initializeApp(this)
-            FirebaseDatabase.getInstance().setPersistenceEnabled(true)
-        }.onFailure {
-            Log.e("YouAndMeApp", "Firebase init warning: ${it.message}")
-        }
-
-        val defaultHandler = Thread.getDefaultUncaughtExceptionHandler()
-        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
-            Log.e("YouAndMeCrashGuard", "Prevented crash on ${thread.name}", throwable)
-            if (thread.name != "main") {
-                return@setDefaultUncaughtExceptionHandler
+        // Crash hone par error save karo, agli baar app khulne par dikhayenge
+        val previous = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, error ->
+            runCatching {
+                getSharedPreferences("crash", MODE_PRIVATE).edit()
+                    .putString("last", android.util.Log.getStackTraceString(error).take(6000))
+                    .commit()
             }
-            defaultHandler?.uncaughtException(thread, throwable)
+            previous?.uncaughtException(thread, error)
         }
+        runCatching { FirebaseApp.initializeApp(this) }
     }
 }
