@@ -265,7 +265,9 @@ class CoupleHubRepository(
         val ref = couplesRef.child(pairId).child("puzzle")
         val listener = object : ValueEventListener {
             override fun onDataChange(snapshot: DataSnapshot) {
-                val state = snapshot.getValue(PuzzleSessionState::class.java) ?: PuzzleSessionState()
+                // Purana/kharab data ho to crash ki jagah saaf karke naye sire se shuru
+                val state = runCatching { snapshot.getValue(PuzzleSessionState::class.java) }
+                    .getOrElse { ref.removeValue(); null } ?: PuzzleSessionState()
                 trySend(state)
             }
 
