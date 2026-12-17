@@ -81,6 +81,7 @@ fun HomeScreen(
     watchHistory: List<WatchHistoryItem>,
     puzzleState: PuzzleSessionState,
     onUpdatePuzzle: (PuzzleSessionState) -> Unit,
+    partnerAvatarBase64: String = "",
     glassEnabled: Boolean = false,
     onGlassChange: (Boolean) -> Unit = {},
     floatingChatEnabled: Boolean = false,
@@ -277,6 +278,7 @@ fun HomeScreen(
                     ChatPanel(
                         messages = directMessages,
                         currentUid = coupleProfile.uid,
+                        partnerAvatarBase64 = partnerAvatarBase64,
                         chatTheme = chatTheme,
                         onChangeChatTheme = onChangeChatTheme,
                         chatWallpaperUri = chatWallpaperUri,
