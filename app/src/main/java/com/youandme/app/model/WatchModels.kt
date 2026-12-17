@@ -71,6 +71,8 @@ data class PuzzleSessionState(
     val pieceContributors: Map<String, String> = emptyMap(), // pieceIndex -> playerName
     val playerScores: Map<String, Int> = emptyMap(), // playerName -> piecesPlacedCount
     val lastMovedBy: String = "",
+    val status: String = "IDLE", // IDLE / INVITED / ACTIVE
+    val invitedBy: String = "",
     val piecePositions: Map<String, String> = emptyMap(), // pieceIndex -> "fx,fy" (arena fraction)
     val joined: List<String> = emptyList(), // "a-b" = pieces a and b are joined together
     val draggingBy: Map<String, String> = emptyMap(), // pieceIndex -> playerName currently moving it
