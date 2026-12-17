@@ -124,6 +124,10 @@ class MainActivity : ComponentActivity() {
                     }
                 }
 
+                val partnerAvatar by remember(coupleProfile.partnerUid) {
+                    if (coupleProfile.partnerUid.isNotBlank()) hubRepository.observeAvatar(coupleProfile.partnerUid)
+                    else kotlinx.coroutines.flow.flowOf("")
+                }.collectAsState(initial = "")
                 val pairId = coupleProfile.couplePairId.ifBlank { "solo_${coupleProfile.uid}" }
                 val directMessagesState = if (coupleProfile.uid.isNotBlank()) {
                     hubRepository.observeDirectMessages(pairId).collectAsState(initial = emptyList())
@@ -184,7 +188,27 @@ class MainActivity : ComponentActivity() {
                         onProfilePhotoChange = { newUri ->
                             profilePhotoUri = newUri
                             prefs.edit().putString("profile_photo_uri", newUri).apply()
+                            if (newUri != null && coupleProfile.uid.isNotBlank()) {
+                                scope.launch(kotlinx.coroutines.Dispatchers.IO) {
+                                    runCatching {
+                                        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = 4 }
+                                        val bmp = contentResolver.openInputStream(android.net.Uri.parse(newUri))!!.use {
+                                            android.graphics.BitmapFactory.decodeStream(it, null, opts)!!
+                                        }
+                                        val side = minOf(bmp.width, bmp.height)
+                                        val square = android.graphics.Bitmap.createBitmap(bmp, (bmp.width - side) / 2, (bmp.height - side) / 2, side, side)
+                                        val small = android.graphics.Bitmap.createScaledBitmap(square, 160, 160, true)
+                                        val out = java.io.ByteArrayOutputStream()
+                                        small.compress(android.graphics.Bitmap.CompressFormat.JPEG, 70, out)
+                                        hubRepository.setMyAvatar(
+                                            coupleProfile.uid,
+                                            android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                                        )
+                                    }
+                                }
+                            }
                         },
+                        partnerAvatarBase64 = partnerAvatar,
                         chatTheme = chatTheme,
                         onChangeChatTheme = { newTheme ->
                             chatTheme = newTheme
