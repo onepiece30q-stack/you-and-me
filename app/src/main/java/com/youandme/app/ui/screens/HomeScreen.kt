@@ -311,15 +311,43 @@ fun HomeScreen(
                     }
                 )
 
-                3 -> TangglePuzzleScreen(
-                    puzzleState = puzzleState,
-                    myName = displayName.ifBlank { "Me" },
-                    partnerName = coupleProfile.partnerName,
-                    onUpdatePuzzle = onUpdatePuzzle,
-                    onMovePieces = onMovePuzzlePieces,
-                    directMessages = directMessages,
-                    onSendDirectMessage = onSendDirectMessage
-                )
+                3 -> {
+                    val me = displayName.ifBlank { "Me" }
+                    if (puzzleState.status == "ACTIVE") {
+                        Box(modifier = Modifier.fillMaxSize()) {
+                            TangglePuzzleScreen(
+                                puzzleState = puzzleState,
+                                myName = me,
+                                partnerName = coupleProfile.partnerName,
+                                onUpdatePuzzle = onUpdatePuzzle,
+                                onMovePieces = onMovePuzzlePieces,
+                                directMessages = directMessages,
+                                onSendDirectMessage = onSendDirectMessage
+                            )
+                            androidx.compose.material3.TextButton(
+                                onClick = {
+                                    onUpdatePuzzle(
+                                        puzzleState.copy(
+                                            status = "IDLE", invitedBy = "", piecePositions = emptyMap(),
+                                            joined = emptyList(), draggingBy = emptyMap()
+                                        )
+                                    )
+                                },
+                                modifier = Modifier.align(Alignment.TopEnd)
+                            ) { Text("Leave ✕", fontSize = 12.sp) }
+                        }
+                    } else {
+                        PuzzleLobby(
+                            status = puzzleState.status,
+                            invitedBy = puzzleState.invitedBy,
+                            me = me,
+                            partnerName = coupleProfile.partnerName,
+                            onInvite = { onUpdatePuzzle(puzzleState.copy(status = "INVITED", invitedBy = me)) },
+                            onAccept = { onUpdatePuzzle(puzzleState.copy(status = "ACTIVE")) },
+                            onCancel = { onUpdatePuzzle(puzzleState.copy(status = "IDLE", invitedBy = "")) }
+                        )
+                    }
+                }
 
                 4 -> ProfileAndPartnerTab(
                     coupleProfile = coupleProfile,
@@ -1190,6 +1218,47 @@ private fun ProfileAndPartnerTab(
                         Text(errorMessage, color = StatusRed, fontSize = 12.sp, modifier = Modifier.padding(top = 8.dp))
                     }
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PuzzleLobby(
+    status: String,
+    invitedBy: String,
+    me: String,
+    partnerName: String,
+    onInvite: () -> Unit,
+    onAccept: () -> Unit,
+    onCancel: () -> Unit
+) {
+    Column(
+        modifier = Modifier.fillMaxSize().padding(24.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center
+    ) {
+        Text("🧩 Couple Puzzle", style = MaterialTheme.typography.titleLarge)
+        Spacer(modifier = Modifier.height(12.dp))
+        when {
+            partnerName.isBlank() -> Text("Pehle Profile me partner ko link karo.")
+            status == "INVITED" && invitedBy == me -> {
+                Text("⏳ $partnerName ke accept karne ka wait...")
+                Spacer(modifier = Modifier.height(16.dp))
+                androidx.compose.material3.OutlinedButton(onClick = onCancel) { Text("Invite cancel karo") }
+            }
+            status == "INVITED" -> {
+                Text("💌 $invitedBy ne tumhe puzzle khelne bulaya hai!")
+                Spacer(modifier = Modifier.height(16.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    androidx.compose.material3.Button(onClick = onAccept) { Text("Accept ✅") }
+                    androidx.compose.material3.OutlinedButton(onClick = onCancel) { Text("Decline") }
+                }
+            }
+            else -> {
+                Text("Game tabhi shuru hoga jab $partnerName invite accept karegi/karega.")
+                Spacer(modifier = Modifier.height(16.dp))
+                androidx.compose.material3.Button(onClick = onInvite) { Text("Invite $partnerName 🎮") }
             }
         }
     }
