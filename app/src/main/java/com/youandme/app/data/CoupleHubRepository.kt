@@ -108,6 +108,22 @@ class CoupleHubRepository(
         awaitClose { ref.removeEventListener(listener) }
     }
 
+    suspend fun setMyAvatar(uid: String, base64: String) {
+        usersRef.root.child("avatars").child(uid).setValue(base64).await()
+    }
+
+    fun observeAvatar(uid: String): Flow<String> = callbackFlow {
+        val ref = usersRef.root.child("avatars").child(uid)
+        val listener = object : ValueEventListener {
+            override fun onDataChange(snapshot: DataSnapshot) {
+                trySend(runCatching { snapshot.getValue(String::class.java) }.getOrNull() ?: "")
+            }
+            override fun onCancelled(error: DatabaseError) {}
+        }
+        ref.addValueEventListener(listener)
+        awaitClose { ref.removeEventListener(listener) }
+    }
+
     fun observeDirectMessages(pairId: String): Flow<List<ChatMessage>> = callbackFlow {
         val ref = couplesRef.child(pairId).child("directChat").limitToLast(200)
         val listener = object : ValueEventListener {
