@@ -190,6 +190,7 @@ fun ChatPanel(
     onTrigger2608Fireworks: (() -> Unit)? = null,
     onClosePanel: (() -> Unit)? = null,
     titleOverride: String = "Room Chat 💬",
+    partnerAvatarBase64: String = "",
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -293,6 +294,8 @@ fun ChatPanel(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                Avatar(partnerAvatarBase64, titleOverride.removePrefix("Chat with "), 40.dp)
+                Spacer(modifier = Modifier.width(10.dp))
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
                         text = titleOverride,
@@ -437,6 +440,7 @@ fun ChatPanel(
                         MessageBubble(
                             message = msg,
                             isMine = isMine,
+                            avatar = partnerAvatarBase64,
                             palette = palette,
                             showReactionPicker = activeReactionTargetId == msg.id,
                             onToggleReactionPicker = {
@@ -632,6 +636,7 @@ fun ChatPanel(
 private fun MessageBubble(
     message: ChatMessage,
     isMine: Boolean,
+    avatar: String = "",
     palette: ChatPalette,
     showReactionPicker: Boolean,
     onToggleReactionPicker: () -> Unit,
@@ -658,13 +663,19 @@ private fun MessageBubble(
         horizontalAlignment = if (isMine) Alignment.End else Alignment.Start
     ) {
         if (!isMine) {
-            Text(
-                text = message.senderName,
-                fontSize = 11.sp,
-                color = palette.accent,
-                fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(start = 6.dp, bottom = 2.dp)
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.padding(start = 2.dp, bottom = 2.dp)
+            ) {
+                Avatar(avatar, message.senderName, 22.dp)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = message.senderName,
+                    fontSize = 11.sp,
+                    color = palette.accent,
+                    fontWeight = FontWeight.SemiBold
+                )
+            }
         }
 
         if (showReactionPicker) {
@@ -834,6 +845,26 @@ private fun MessageBubble(
                     Text(text = emoji, fontSize = 13.sp)
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun Avatar(base64: String, name: String, size: androidx.compose.ui.unit.Dp) {
+    val bmp = remember(base64) {
+        if (base64.isBlank()) null else runCatching {
+            val b = Base64.decode(base64, Base64.DEFAULT)
+            BitmapFactory.decodeByteArray(b, 0, b.size)?.asImageBitmap()
+        }.getOrNull()
+    }
+    Box(
+        modifier = Modifier.size(size).clip(CircleShape).background(Color(0xFF3A3F63)),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(bitmap = bmp, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            Text(name.take(1).uppercase(), color = Color.White, fontSize = (size.value / 2.2f).sp)
         }
     }
 }
