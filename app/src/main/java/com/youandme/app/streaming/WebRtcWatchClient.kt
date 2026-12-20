@@ -336,6 +336,7 @@ class WebRtcWatchClient(
         return meta
     }
 
+    fun isLocalPlaying(): Boolean = localStreamer?.isPlaying ?: false
     fun playLocalStream() = localStreamer?.play()
     fun pauseLocalStream() = localStreamer?.pause()
     fun seekLocalStream(positionMs: Long) = localStreamer?.seekTo(positionMs)
