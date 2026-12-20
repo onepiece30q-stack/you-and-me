@@ -89,11 +89,8 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
                         isHost = isHost,
                         onLocalPlaybackProgress = { pos, dur, playing ->
                             if (isHost) {
-                                val currentPlayState = _uiState.value.playbackState.isPlaying
-                                if (currentPlayState == playing) {
-                                    viewModelScope.launch {
-                                        repository.updatePlaybackPosition(roomId, pos, dur)
-                                    }
+                                viewModelScope.launch {
+                                    repository.updatePlaybackPosition(roomId, pos, dur)
                                 }
                             }
                         },
@@ -332,7 +329,10 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
             return
         }
 
-        val targetPlay = !state.playbackState.isPlaying
+        val actuallyPlaying = if (state.isHost && room.sourceType == VideoSourceType.LOCAL_STREAM.name)
+            (webRtcClient?.isLocalPlaying() ?: state.playbackState.isPlaying)
+        else state.playbackState.isPlaying
+        val targetPlay = !actuallyPlaying
         if (state.isHost && room.sourceType == VideoSourceType.LOCAL_STREAM.name) {
             if (targetPlay) webRtcClient?.playLocalStream() else webRtcClient?.pauseLocalStream()
         }
