@@ -44,7 +44,7 @@ class LocalVideoFrameStreamer(
     private var audioJob: Job? = null
 
     @Volatile
-    var isPlaying: Boolean = false
+    @Volatile var isPlaying: Boolean = false
         private set
 
     @Volatile
@@ -143,12 +143,15 @@ class LocalVideoFrameStreamer(
             var basePtsUs = 0L
             var lastReportMs = 0L
             var videoSeenGen = seekGen
+            var catchUpUntilUs = 0L
+            var lateFrames = 0
 
             while (currentCoroutineContext().isActive) {
                 val seekTarget = pendingSeekUs
                 if (seekGen != videoSeenGen && seekTarget >= 0L) {
                     videoSeenGen = seekGen
-                    extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    catchUpUntilUs = seekTarget
+                    extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                     decoder.flush()
                     inputDone = false
                     basePtsUs = seekTarget
@@ -186,17 +189,33 @@ class LocalVideoFrameStreamer(
                     }
 
                     val ptsUs = bufferInfo.presentationTimeUs
-                    val elapsedMediaMs = (ptsUs - basePtsUs) / 1000L
-                    val elapsedWallMs = SystemClock.elapsedRealtime() - baseWallClockMs
-                    val sleepMs = elapsedMediaMs - elapsedWallMs
-                    if (sleepMs in 1..500) {
-                        delay(sleepMs)
-                    } else if (sleepMs < -250) {
+                    if (catchUpUntilUs > 0L) {
+                        // Seek ke baad keyframe se target tak ke frames dikhao mat, bas skip karo
+                        if (ptsUs < catchUpUntilUs - 20_000L) {
+                            decoder.releaseOutputBuffer(outIndex, false)
+                            continue
+                        }
+                        catchUpUntilUs = 0L
                         basePtsUs = ptsUs
                         baseWallClockMs = SystemClock.elapsedRealtime()
                     }
+                    val elapsedMediaMs = (ptsUs - basePtsUs) / 1000L
+                    val elapsedWallMs = SystemClock.elapsedRealtime() - baseWallClockMs
+                    val sleepMs = elapsedMediaMs - elapsedWallMs
+                    var render = true
+                    if (sleepMs in 1..500) {
+                        delay(sleepMs)
+                    } else if (sleepMs < -2000) {
+                        basePtsUs = ptsUs
+                        baseWallClockMs = SystemClock.elapsedRealtime()
+                    } else if (sleepMs < -120) {
+                        // Late frame: skip karke audio ke saath sync me aao
+                        lateFrames++
+                        render = lateFrames % 6 == 0
+                    }
+                    if (sleepMs >= -120) lateFrames = 0
 
-                    decoder.releaseOutputBuffer(outIndex, true)
+                    decoder.releaseOutputBuffer(outIndex, render)
                     currentPositionMs = ptsUs / 1000L
 
                     val now = SystemClock.elapsedRealtime()
