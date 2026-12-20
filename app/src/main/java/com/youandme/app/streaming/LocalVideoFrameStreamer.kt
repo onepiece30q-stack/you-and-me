@@ -55,7 +55,6 @@ class LocalVideoFrameStreamer(
     var durationMs: Long = 0L
         private set
 
-    @Volatile
     @Volatile private var pendingSeekUs: Long = -1L
     @Volatile private var seekGen: Int = 0
 
