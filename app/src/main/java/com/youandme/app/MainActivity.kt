@@ -47,11 +47,27 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private val pendingJoinCode = mutableStateOf<String?>(null)
+
+    private fun readJoinCode(i: Intent?) {
+        val d = i?.data ?: return
+        val raw = d.getQueryParameter("code") ?: d.lastPathSegment ?: return
+        val code = raw.filter { it.isLetterOrDigit() }.take(12)
+        if (code.length >= 4) pendingJoinCode.value = code
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        readJoinCode(intent)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
 
         val prefs = getSharedPreferences("youandme_prefs", Context.MODE_PRIVATE)
+        readJoinCode(intent)
 
         val crashPrefs = getSharedPreferences("crash", MODE_PRIVATE)
         val lastCrash = crashPrefs.getString("last", "") ?: ""
@@ -108,6 +124,14 @@ class MainActivity : ComponentActivity() {
 
                 var coupleProfile by remember { mutableStateOf(CoupleProfile()) }
                 var activeRoomId by remember { mutableStateOf<String?>(null) }
+                androidx.compose.runtime.LaunchedEffect(pendingJoinCode.value, coupleProfile.uid) {
+                    val code = pendingJoinCode.value
+                    if (code != null && coupleProfile.uid.isNotBlank()) {
+                        pendingJoinCode.value = null
+                        roomRepository.joinRoom(code, displayName.ifBlank { "Guest" })
+                            .onSuccess { room -> activeRoomId = room.roomId }
+                    }
+                }
                 var isLoading by remember { mutableStateOf(false) }
                 var homeError by remember { mutableStateOf<String?>(null) }
                 val inPip by isInPipState
