@@ -137,6 +137,8 @@ fun WatchRoomScreen(
         runCatching { FirebaseApp.getInstance().options.projectId }.getOrNull() ?: "youandme"
     }
 
+    val currentPositionState = rememberUpdatedState(uiState.playbackState.positionMs)
+    var sliderDragValue by remember { mutableStateOf<Float?>(null) }
     LaunchedEffect(uiState.heartbeatPulseTrigger) {
         if (uiState.heartbeatPulseTrigger > 0L) {
             runCatching {
@@ -272,7 +274,7 @@ fun WatchRoomScreen(
 
                         IconButton(
                             onClick = {
-                                val inviteLink = "https://$projectId.web.app/join/${room.roomId}"
+                                val inviteLink = "https://onepiece30q-stack.github.io/you-and-me/join.html?code=${room.roomId}"
                                 val inviteText = "Watch with me on you&me ❤️\nTap link to join: $inviteLink\nRoom Code: ${room.roomId}"
                                 clipboard.setText(AnnotatedString(inviteLink))
                                 val shareIntent = Intent(Intent.ACTION_SEND).apply {
@@ -319,7 +321,7 @@ fun WatchRoomScreen(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .pointerInput(isScreenLocked, uiState.canControlPlayback, playback.positionMs) {
+                        .pointerInput(isScreenLocked, uiState.canControlPlayback) {
                             detectTapGestures(
                                 onTap = {
                                     showControlsOverlay = !showControlsOverlay
@@ -328,7 +330,7 @@ fun WatchRoomScreen(
                                     if (!isScreenLocked && uiState.canControlPlayback) {
                                         val isLeft = offset.x < size.width / 2f
                                         val delta = if (isLeft) -10_000L else 10_000L
-                                        onSeekTo((playback.positionMs + delta).coerceAtLeast(0L))
+                                        onSeekTo((currentPositionState.value + delta).coerceAtLeast(0L))
                                         gestureHudText = if (isLeft) "⏪ -10s" else "⏩ +10s"
                                     }
                                 }
@@ -405,7 +407,7 @@ fun WatchRoomScreen(
                 if (!isInPipMode) {
                     FloatingVibeOverlay(
                         emojiBursts = uiState.activeEmojiBursts,
-                        heartbeatPulseTrigger = uiState.heartbeatPulseTrigger,
+                        heartbeatPulseTrigger = 0L,
                         laughPulseTrigger = uiState.laughPulseTrigger
                     )
                 }
@@ -530,8 +532,12 @@ fun WatchRoomScreen(
                         Column(modifier = Modifier.align(Alignment.BottomCenter)) {
                             if (playback.durationMs > 0L) {
                                 Slider(
-                                    value = playback.positionMs.toFloat().coerceIn(0f, playback.durationMs.toFloat()),
-                                    onValueChange = { if (uiState.canControlPlayback) onSeekTo(it.toLong()) },
+                                    value = (sliderDragValue ?: playback.positionMs.toFloat()).coerceIn(0f, playback.durationMs.toFloat()),
+                                    onValueChange = { if (uiState.canControlPlayback) sliderDragValue = it },
+                                    onValueChangeFinished = {
+                                        sliderDragValue?.let { v -> onSeekTo(v.toLong()) }
+                                        sliderDragValue = null
+                                    },
                                     valueRange = 0f..playback.durationMs.toFloat(),
                                     enabled = uiState.canControlPlayback,
                                     colors = SliderDefaults.colors(
