@@ -44,7 +44,7 @@ class LocalVideoFrameStreamer(
     private var audioJob: Job? = null
 
     @Volatile
-    @Volatile var isPlaying: Boolean = false
+    var isPlaying: Boolean = false
         private set
 
     @Volatile
