@@ -56,7 +56,8 @@ class LocalVideoFrameStreamer(
         private set
 
     @Volatile
-    private var pendingSeekUs: Long = -1L
+    @Volatile private var pendingSeekUs: Long = -1L
+    @Volatile private var seekGen: Int = 0
 
     private var outputSurface: Surface? = null
     private var leftoverMonoPcm = ByteArray(0)
@@ -112,6 +113,7 @@ class LocalVideoFrameStreamer(
         val clamped = positionMs.coerceIn(0L, durationMs)
         currentPositionMs = clamped
         pendingSeekUs = clamped * 1000L
+        seekGen++
         onPositionUpdated(currentPositionMs, durationMs, isPlaying)
     }
 
@@ -141,16 +143,17 @@ class LocalVideoFrameStreamer(
             var baseWallClockMs = SystemClock.elapsedRealtime()
             var basePtsUs = 0L
             var lastReportMs = 0L
+            var videoSeenGen = seekGen
 
             while (currentCoroutineContext().isActive) {
                 val seekTarget = pendingSeekUs
-                if (seekTarget >= 0L) {
+                if (seekGen != videoSeenGen && seekTarget >= 0L) {
+                    videoSeenGen = seekGen
                     extractor.seekTo(seekTarget, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     decoder.flush()
                     inputDone = false
                     basePtsUs = seekTarget
                     baseWallClockMs = SystemClock.elapsedRealtime()
-                    pendingSeekUs = -1L
                 }
 
                 if (!isPlaying) {
@@ -265,18 +268,19 @@ class LocalVideoFrameStreamer(
 
             audioTrack = createStereoTrack(sampleRate)
             val bufferInfo = MediaCodec.BufferInfo()
-            var lastAudioSeekMs = -1L
+            var audioSeenGen = seekGen
 
             while (currentCoroutineContext().isActive) {
                 val targetSeek = pendingSeekUs
-                if (targetSeek >= 0L && (targetSeek / 1000L) != lastAudioSeekMs) {
-                    lastAudioSeekMs = targetSeek / 1000L
+                if (seekGen != audioSeenGen && targetSeek >= 0L) {
+                    audioSeenGen = seekGen
                     extractor.seekTo(targetSeek, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                     decoder.flush()
                     leftoverMonoPcm = ByteArray(0)
                     audioTrack?.pause()
                     audioTrack?.flush()
                     audioTrack?.play()
+                    onAudioPacketReady(byteArrayOf(70)) // partner ko purani audio flush karne ka signal
                 }
 
                 if (!isPlaying) {
