@@ -247,7 +247,6 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val roomId = _uiState.value.room?.roomId ?: return
         viewModelScope.launch {
-            repository.sendVibe(roomId, senderName, "EMOJI_BURST", stickerEmoji.ifBlank { "💖" })
             repository.sendMessage(
                 roomId = roomId,
                 senderName = senderName,
@@ -328,6 +327,10 @@ class WatchRoomViewModel(application: Application) : AndroidViewModel(applicatio
         val state = _uiState.value
         val room = state.room ?: return
         if (!state.canControlPlayback) return
+        if (room.sourceType == VideoSourceType.REELS_SCREEN_SHARE.name) {
+            _uiState.update { it.copy(errorMessage = "Screen share me play/pause usi app me karo (jaise Instagram)") }
+            return
+        }
 
         val targetPlay = !state.playbackState.isPlaying
         if (state.isHost && room.sourceType == VideoSourceType.LOCAL_STREAM.name) {
