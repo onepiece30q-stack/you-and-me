@@ -204,10 +204,15 @@ class WebRtcWatchClient(
                                 val data = ByteArray(buffer.data.remaining())
                                 buffer.data.get(data)
                                 runCatching {
-                                    if (partnerAudioTrack?.playState != AudioTrack.PLAYSTATE_PLAYING) {
-                                        partnerAudioTrack?.play()
+                                    val track = partnerAudioTrack
+                                    if (data.size == 1) {
+                                        // Host ne seek kiya: purani audio saaf karo
+                                        track?.pause(); track?.flush(); track?.play()
+                                    } else {
+                                        if (track?.playState != AudioTrack.PLAYSTATE_PLAYING) track?.play()
+                                        // Non-blocking: buffer bhara ho to chunk chhod do (delay badhta nahi)
+                                        track?.write(data, 0, data.size, AudioTrack.WRITE_NON_BLOCKING)
                                     }
-                                    partnerAudioTrack?.write(data, 0, data.size)
                                 }
                             }
                         }
@@ -246,7 +251,7 @@ class WebRtcWatchClient(
 
         // Dedicated ultra-low-latency DataChannel for Movie/Reel PCM Audio -> Partner
         val dcInit = DataChannel.Init().apply {
-            ordered = false
+            ordered = true
             maxRetransmits = 0
         }
         audioDataChannel = peerConnection?.createDataChannel("audio_stream", dcInit)
@@ -257,7 +262,7 @@ class WebRtcWatchClient(
             capturerObserver = localVideoSource!!.capturerObserver,
             onAudioPacketReady = { pcmBytes ->
                 val dc = audioDataChannel
-                if (dc != null && dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() < 65536L) {
+                if (dc != null && dc.state() == DataChannel.State.OPEN && dc.bufferedAmount() < 196608L) {
                     dc.send(DataChannel.Buffer(ByteBuffer.wrap(pcmBytes), true))
                 }
             },
